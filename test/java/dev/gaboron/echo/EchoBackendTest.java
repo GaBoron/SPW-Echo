@@ -69,6 +69,104 @@ public class EchoBackendTest {
         assertTrue(events.stream().anyMatch(event -> event.type().equals("player.position_discontinuity")));
     }
 
+    @Test public void replayingTheMiddleRetainsEachPassAndItsOriginalInBetweenSamples() throws Exception {
+        var store = store();
+        var events = new ArrayList<EchoEvent>();
+        var recorder = new PlaybackRecorder(store, events::add);
+        recorder.open(at(0), true, Map.of());
+        recorder.track(at(0), new Track("long", "", Map.of("durationMs", "300000")), "spw.snapshot");
+        recorder.playing(at(0), true, "spw.callback");
+        recorder.position(at(1_000), 92_000);
+        recorder.position(at(2_030), 92_900);
+        recorder.position(new Moment(START + 3_010, 3_000_000_000L, "Asia/Shanghai", 28_800), 94_000);
+        recorder.seek(at(3_100), 92_000);
+        recorder.position(at(4_000), 92_250);
+        recorder.position(at(5_000), 93_250);
+        recorder.position(at(6_000), 92_050);
+        recorder.position(at(7_000), 93_050);
+        recorder.close(at(7_100));
+        store.append(events);
+
+        var saved = all(store).events();
+        var spans = saved.stream().filter(event -> event.type().equals("play.interval")).toList();
+        assertEquals(List.of("92000", "92250", "92050"),
+                spans.stream().map(event -> event.data().get("fromPositionMs")).toList());
+        assertEquals(4_000L, spans.stream().mapToLong(event -> Long.parseLong(event.data().get("elapsedMs"))).sum());
+        assertEquals("1030,900,0;970,1100,10", spans.getFirst().data().get("sampleDeltasMs"));
+        var rewind = saved.stream().filter(event -> event.type().equals("player.position_discontinuity"))
+                .findFirst().orElseThrow();
+        assertEquals("backward", rewind.data().get("kind"));
+        assertFalse(rewind.data().containsKey("positionPattern"));
+        assertEquals("7100", saved.stream().filter(event -> event.type().equals("play.activity"))
+                .findFirst().orElseThrow().data().get("elapsedMs"));
+    }
+
+    @Test public void loopingOneSongPreservesTailToHeadEvidenceWithAndWithoutEnded() throws Exception {
+        var events = new ArrayList<EchoEvent>();
+        var recorder = new PlaybackRecorder(store(), events::add);
+        recorder.open(at(0), true, Map.of());
+        recorder.track(at(0), new Track("loop", "", Map.of("durationMs", "10000")), "spw.snapshot");
+        recorder.state(at(0), "Ready");
+        recorder.playing(at(0), true, "spw.callback");
+        for (int second = 0; second <= 20; second++) {
+            if (second == 19) {
+                recorder.state(at(18_600), "Ended");
+                recorder.state(at(18_800), "Ready");
+            }
+            recorder.position(at(second * 1_000L), ((second + 1) % 10) * 1_000L);
+        }
+        recorder.close(at(20_500));
+
+        var loops = events.stream().filter(event -> "near_end_to_near_start".equals(event.data().get("positionPattern"))).toList();
+        assertEquals(2, loops.size());
+        assertEquals(List.of("9000", "9000"), loops.stream().map(event -> event.data().get("fromMs")).toList());
+        assertEquals(List.of("0", "0"), loops.stream().map(event -> event.data().get("toMs")).toList());
+        assertEquals(loops.getFirst().data().get("previousPlay"), loops.getFirst().play());
+        assertNotEquals(loops.getLast().data().get("previousPlay"), loops.getLast().play());
+        assertTrue(loops.stream().allMatch(event -> event.resource().equals("spw:loop")));
+    }
+
+    @Test public void shortAndPausedPlaybackPreservesEvidenceWithoutInventingListeningTime() throws Exception {
+        var events = new ArrayList<EchoEvent>();
+        var recorder = new PlaybackRecorder(store(), events::add);
+        recorder.open(at(0), true, Map.of());
+        recorder.track(at(0), track("brief", false), "spw.snapshot");
+        recorder.playing(at(100), true, "spw.callback");
+        recorder.position(at(200), 0);
+        recorder.playing(at(400), false, "spw.callback");
+        recorder.position(at(1_000), 120);
+        recorder.seek(at(1_100), 8_000);
+        recorder.position(at(1_200), 8_000);
+        recorder.playing(at(1_400), true, "spw.callback");
+        recorder.close(at(1_650));
+        assertFalse(events.stream().anyMatch(event -> event.type().equals("play.interval")));
+        var anchors = events.stream().filter(event -> event.type().equals("play.position_anchor")).toList();
+        assertEquals(List.of("0", "120", "8000"), anchors.stream().map(event -> event.data().get("positionMs")).toList());
+        assertEquals(List.of("true", "false", "false"), anchors.stream().map(event -> event.data().get("isPlayingSignal")).toList());
+        assertEquals(List.of("300", "250"), events.stream().filter(event -> event.type().equals("play.activity"))
+                .map(event -> event.data().get("elapsedMs")).toList());
+    }
+
+    @Test public void prolongedStationaryPositionRetainsTimingWithoutCountingAsListening() throws Exception {
+        var events = new ArrayList<EchoEvent>();
+        var recorder = new PlaybackRecorder(store(), events::add);
+        recorder.open(at(0), true, Map.of());
+        recorder.playing(at(0), true, "spw.callback");
+        for (int i = 0; i <= 120; i++) {
+            recorder.position(at(i * 1_000L), 15_000);
+        }
+        recorder.position(at(121_000), 16_000);
+        recorder.position(at(122_000), 17_000);
+        recorder.close(at(123_000));
+        var stalled = events.stream().filter(event -> event.type().equals("play.stationary")).toList();
+        assertEquals(8, stalled.size());
+        assertEquals(120_000L, stalled.stream().mapToLong(event -> Long.parseLong(event.data().get("elapsedMs"))).sum());
+        assertEquals(120, stalled.stream().mapToInt(event -> event.data().get("sampleDeltasMs").split(";").length).sum());
+        assertEquals(1, events.stream().filter(event -> event.type().equals("player.position_discontinuity")).count());
+        assertEquals(2_000L, events.stream().filter(event -> event.type().equals("play.interval"))
+                .mapToLong(event -> Long.parseLong(event.data().get("elapsedMs"))).sum());
+    }
+
     @Test public void mondayPartitionsRespectTheCalendarAndQueryReturnsOverlappingSpans() throws Exception {
         var store = store();
         assertEquals(LocalDate.parse("2026-11-30"), store.week(START + 5_999));
@@ -78,6 +176,30 @@ public class EchoBackendTest {
         var read = new EchoHistory(store).query(Instant.ofEpochMilli(START + 5_000), Instant.ofEpochMilli(START + 6_000));
         assertEquals(List.of("test:2"), read.events().stream().map(EchoEvent::id).toList());
         assertTrue(read.damage().isEmpty());
+    }
+
+    @Test public void oneContinuousListenSurvivesAWeekChangeWithoutDuplicatingTime() throws Exception {
+        var store = store();
+        var events = new ArrayList<EchoEvent>();
+        var recorder = new PlaybackRecorder(store, events::add);
+        recorder.open(at(0), true, Map.of());
+        recorder.track(at(0), track("overnight", false), "spw.snapshot");
+        recorder.playing(at(0), true, "spw.callback");
+        for (int second = 1; second <= 32; second++) {
+            recorder.position(at(second * 1_000L), 20_000 + second * 1_000L);
+        }
+        recorder.close(at(32_200));
+        store.append(events);
+
+        var from = Instant.ofEpochMilli(START + 4_000);
+        var to = Instant.ofEpochMilli(START + 6_000);
+        var result = new EchoHistory(store).query(from, to);
+        var spans = result.events().stream().filter(event -> event.type().equals("play.interval")).toList();
+        assertEquals(1, spans.size());
+        assertEquals(START + 1_000, spans.getFirst().intervalStart().longValue());
+        assertEquals(START + 16_000, spans.getFirst().time().utc());
+        assertEquals(31_000L, all(store).events().stream().filter(event -> event.type().equals("play.interval"))
+                .mapToLong(event -> Long.parseLong(event.data().get("elapsedMs"))).sum());
     }
 
     @Test public void appendAfterTruncatedBatchRetainsTheEarlierAndLaterRecords() throws Exception {

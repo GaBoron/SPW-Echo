@@ -29,7 +29,11 @@ spmod {
     PluginPermissions = listOf(com.xuncorp.spw.workshop.gradle.PluginPermission.LIBRARY_READ)
 }
 
-tasks.named<Zip>("plugin") { archiveFileName.set("spw-echo-${project.version}.spmod") }
+tasks.named<Zip>("plugin") {
+    archiveFileName.set("spw-echo-${project.version}.spmod")
+    from("PRIVACY.md", "README.md")
+    into("docs") { from("docs/backend.md") }
+}
 
 tasks.register<Jar>("cliJar") {
     group = "build"

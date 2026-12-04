@@ -26,5 +26,7 @@
 - 周文件是追加式事件数据库。每批使用长度、版本和 CRC32C 定界，内部用带固定字典的 DEFLATE 压缩，单批最多 128 条，可独立解压。破损批次会在查询时产生诊断，读取器搜索后续批次。当前不设常驻索引，查询按需要解压，按照 UTC、会话、会话内顺序排序。导出范围半开，区间只要重叠即完整返回，报告方可按自身口径裁边。解释某个播放的元数据时，可查询该播放开始和相关快照之前的区间。
 - 工作线程通常在三秒内提交已排队事件，达到批量上限时提前写入。独立的后台任务读取曲库和当前曲目。持续播放的位置按区间合并，歌词文本、封面像素、本地原始路径和搜索词不会写入。保存的路径指纹和曲目标签仍属于个人数据。
 - 采集档案中的 `capture.enabled`、`capture.paused`、`capture.unavailable`、`coverage.gap`、`capture.interrupted` 与会话起止用于判断行为是否在采集覆盖内。报告统计前可结合上表识别未开放的数据项。突然丢失的区间保持未知，也不会因为时长很短而丢弃可观察到的播放事件。
-- `player.seek` 只声明宿主报告了跳转。区间字段 `elapsedMs` 来自单调时钟。即使跨时区，时长仍按同一会话单调时钟计算。源采样缺口或跳点有独立的记录。配合 `monotonicNs` 与会话顺序可以重建先后。
+- `play.interval` 保存采样证据支持的播放区间。首样本使用 `intervalStartUtcMs`、`fromMonotonicNs`、`fromPositionMs`，后续样本保存在 `sampleDeltasMs`。例如 `1030,900,0;970,1100,10` 表示两个后续样本，每组三个整数分别是相对上一个样本的单调时钟毫秒、曲中位置毫秒、墙钟校正毫秒（UTC 增量减去单调时钟增量）。历史记录若缺少该字段，仍可使用原有首尾点。跨时区与跨日统计使用单调时钟累加，使用 UTC 样本与时区/偏移划分本地日期。
+- `play.position_anchor` 保留只出现一个样本的片段、播放的首样本和播放信号之外的位置变化。单点没有可累计的播放时长。`play.stationary` 使用同一轨迹格式保留多次采样位置不变的区间。`play.activity` 单独保存由播放器状态推得的活动窗口，能覆盖部分缺少位置样本的短播放。计算有位置证据的收听时长时只累加 `play.interval`，活动窗口和停滞区间可作覆盖对照，跨边界时按报告范围裁切。
+- `player.seek` 表示宿主报告了跳转，保留目标和最近位置的时间。`player.position_discontinuity` 保存相邻位置回退、大幅向前、停滞或采样缺口，包含前一播放 ID（如有）。报告可从这些事件和播放轨迹重建反复收听的曲中区段。已知曲长且短时间从曲尾附近回到曲首附近时带有 `near_end_to_near_start` 证据标记。该模式也可能来自主动重播或拖动，dev24 没有公开循环开关和跳转来源。 [PlaybackExtensionPoint](https://github.com/Moriafly/spw-workshop-api/blob/0.1.0-dev24/api/src/main/java/com/xuncorp/spw/workshop/api/PlaybackExtensionPoint.kt)
 - 曲库和播放的观察来源分别标为 `spw.library`、`spw.snapshot`、`spw.callback`、`spw.lyrics_callback`。导入保留原始会话、来源和事件 ID，并设置 `importBatch`。临时 ID 仅在相应标识证据范围内有效。身份修正用独立事件表示，读取时可以按关联和撤销记录处理。

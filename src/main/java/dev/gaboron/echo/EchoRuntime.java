@@ -136,7 +136,7 @@ final class EchoRuntime {
         recorder.open(started, enabled, environment);
         recovery.record(recorder, started);
         recorder.notice(started, "capture.capabilities", "echo", null, Map.of(
-                "supportRevision", "1", "playback", "state_seek_sampled_position",
+                "supportRevision", "2", "playback", "state_seek_position_trajectory_activity",
                 "library", "requires_library_read", "lyrics", "timeline_features",
                 "unavailable", "playback_actions,source_context,queue,playlists,search,audio_settings,window_events"));
         flush(store, pending);
