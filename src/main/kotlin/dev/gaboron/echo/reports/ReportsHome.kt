@@ -7,7 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -53,7 +52,6 @@ import com.moriafly.salt.ui.Text
 import dev.gaboron.echo.CaptureStatus
 import dev.gaboron.echo.ListeningReport
 import dev.gaboron.echo.ReportService
-import dev.gaboron.echo.reports.editions.month.y2026m12.December2026
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.util.function.Supplier
@@ -61,8 +59,8 @@ import java.util.function.Supplier
 internal data class ReportCover(
     val id: String,
     val title: String,
-    val content: @Composable BoxScope.() -> Unit,
-    val pages: List<@Composable BoxScope.() -> Unit> = listOf(content)
+    val content: ReportPage,
+    val pages: List<ReportPage> = listOf(content)
 )
 
 internal const val REPORT_CARD_RATIO = 9f / 16f
@@ -98,24 +96,12 @@ internal fun ReportsHome(
     LaunchedEffect(visible) {
         if (!visible) opened = null
     }
-    val (yearly, monthly) = collection.reports().partition { it.yearly() }
-    val card: (ListeningReport) -> ReportCover = { report ->
-        val cover: @Composable BoxScope.() -> Unit = {
-            when (report.id()) {
-                December2026.period -> December2026.Cover()
-                else -> Text(
-                    reportTitle(report),
-                    Modifier.align(Alignment.Center).padding(12.dp),
-                    style = SaltTheme.textStyles.largeTitle,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-        ReportCover(report.id(), reportTitle(report), cover, listOf(cover, { ReportSummary(report) }))
+    val (yearlyCovers, monthlyCovers) = remember(collection.reports()) {
+        val (yearly, monthly) = collection.reports().partition { it.yearly() }
+        yearly.map(::reportCard) to monthly.map(::reportCard)
     }
-    val monthlyCovers = monthly.map(card)
     ReportsOverview(
-        status, monthlyCovers, yearly.map(card), Modifier.padding(padding),
+        status, monthlyCovers, yearlyCovers, Modifier.padding(padding),
         openedId = opened?.card?.id,
         onOpen = { cover, origin -> if (visible && opened == null) opened = OpenedReport(cover, origin) }
     )
@@ -127,6 +113,21 @@ internal fun ReportsHome(
 }
 
 private class OpenedReport(val card: ReportCover, val origin: () -> Rect)
+
+private fun reportCard(report: ListeningReport): ReportCover {
+    val title = reportTitle(report)
+    val design = BundledReportDesigns.find(report.id())
+    if (design != null) return ReportCover(report.id(), title, design.cover, design.pages(report))
+    val cover: ReportPage = {
+        Text(
+            title,
+            Modifier.align(Alignment.Center).padding(12.dp),
+            style = SaltTheme.textStyles.largeTitle,
+            textAlign = TextAlign.Center
+        )
+    }
+    return ReportCover(report.id(), title, cover, listOf(cover, { ReportSummary(report) }))
+}
 
 private fun reportTitle(report: ListeningReport): String =
     if (report.yearly()) "${report.start().year} 年" else "${report.start().year} 年 ${report.start().monthValue} 月"
