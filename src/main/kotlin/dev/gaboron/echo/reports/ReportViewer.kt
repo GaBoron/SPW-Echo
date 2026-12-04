@@ -2,15 +2,9 @@
 
 package dev.gaboron.echo.reports
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,10 +20,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,22 +49,72 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.zIndex
 import com.moriafly.salt.ui.Icon
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.icons.SaltIcons
 import com.moriafly.salt.ui.icons.ChevronRight
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private const val PAGE_TURN_MS = 400
+
+private enum class ReturnMotion { FullTurn, ToCover, AfterPageTurn }
+
+private class PageTurn(from: Int, val target: Int) {
+    val direction = if (target > from) -1f else 1f
+    val progress = Animatable(0f)
+}
 
 @Composable
 internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () -> Unit) {
-    val turn = remember { Animatable(0f) }
-    var expanded by remember { mutableStateOf(true) }
+    val travel = remember { Animatable(0f) }
     var page by remember { mutableIntStateOf(0) }
-    val close = { expanded = false }
-    LaunchedEffect(expanded) {
-        val duration = if (expanded) 660 else (560 * turn.value).roundToInt().coerceAtLeast(1)
-        turn.animateTo(if (expanded) 1f else 0f, tween(duration, easing = FastOutSlowInEasing))
-        if (!expanded) onClosed()
+    var pageTurn by remember { mutableStateOf<PageTurn?>(null) }
+    var returning by remember { mutableStateOf<ReturnMotion?>(null) }
+    val close: () -> Unit = {
+        if (returning == null) {
+            val active = pageTurn
+            returning = when {
+                active != null && active.target != 0 -> ReturnMotion.AfterPageTurn
+                active != null || page != 0 -> ReturnMotion.ToCover
+                else -> ReturnMotion.FullTurn
+            }
+        }
+    }
+    LaunchedEffect(pageTurn) {
+        val active = pageTurn ?: return@LaunchedEffect
+        active.progress.animateTo(1f, tween(PAGE_TURN_MS, easing = FastOutSlowInEasing))
+        page = active.target
+        pageTurn = null
+    }
+    LaunchedEffect(returning) {
+        val motion = returning
+        if (motion == null) {
+            travel.animateTo(1f, tween(660, easing = FastOutSlowInEasing))
+            return@LaunchedEffect
+        }
+        val duration = when (motion) {
+            ReturnMotion.FullTurn -> (560 * travel.value).roundToInt().coerceAtLeast(1)
+            ReturnMotion.ToCover -> 590
+            ReturnMotion.AfterPageTurn -> 870
+        }
+        coroutineScope {
+            launch { travel.animateTo(0f, tween(duration, easing = FastOutSlowInEasing)) }
+            if (motion != ReturnMotion.FullTurn) {
+                // Continue the in-flight flip while the deck starts its journey back to the shelf.
+                snapshotFlow { pageTurn }.first { it == null }
+                if (page != 0) {
+                    pageTurn = PageTurn(page, 0)
+                    snapshotFlow { pageTurn }.first { it == null }
+                }
+            }
+        }
+        onClosed()
     }
 
     Popup(
@@ -95,56 +141,53 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
 
             Box(
                 Modifier.matchParentSize()
-                    .drawBehind { drawRect(Color.Black.copy(alpha = 0.67f * turn.value)) }
+                    .drawBehind { drawRect(Color.Black.copy(alpha = 0.67f * travel.value)) }
                     .semantics { contentDescription = "关闭报告" }
                     .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = close)
             )
 
-            val phase = turn.value
-            val back = phase > 0.25f && phase < 0.75f
-            val shape = SaltTheme.shapes.large
+            val phase = travel.value
+            val fullTurn = returning == null || returning == ReturnMotion.FullTurn
             Box(
                 Modifier
                     .absoluteOffset {
-                        val center = lerp(origin(), destination, turn.value).center
+                        val center = lerp(origin(), destination, travel.value).center
                         IntOffset((center.x - destination.width / 2).roundToInt(), (center.y - destination.height / 2).roundToInt())
                     }
                     .size(width, height)
                     .graphicsLayer {
-                        val bounds = lerp(origin(), destination, turn.value)
+                        val bounds = lerp(origin(), destination, travel.value)
                         scaleX = bounds.width / destination.width
                         scaleY = bounds.height / destination.height
-                        // The back of a rotated card uses the same plane with its facing reversed.
-                        rotationY = turn.value * 360f - if (back) 180f else 0f
+                        // The same rendered face turns through 180 degrees to show its mirrored back.
+                        rotationY = if (fullTurn) travel.value * 360f else 0f
                         cameraDistance = size.width * 3
                     }
-                    .clip(shape).background(SaltTheme.colors.popup)
-                    .border(1.dp, SaltTheme.colors.stroke, shape)
                     .pointerInput(Unit) {
                         // Captures empty areas of the report while leaving its children interactive.
                         awaitPointerEventScope { while (true) awaitPointerEvent() }
                     }
                     .semantics { contentDescription = card.title }
             ) {
-                if (phase <= 0.25f) {
-                    card.content(this)
-                } else if (!back) {
-                    ReportPages(card, page)
-                }
+                ReportDeck(card, page, pageTurn)
             }
 
             if (phase > 0.86f) {
-                val ready = expanded && phase == 1f
+                val ready = returning == null && phase == 1f && pageTurn == null
                 val arrowSize = minOf(40.dp, side * 0.8f)
                 Row(
                     Modifier.align(Alignment.Center).graphicsLayer {
-                        alpha = ((turn.value - 0.86f) / 0.14f).coerceIn(0f, 1f)
+                        alpha = ((travel.value - 0.86f) / 0.14f).coerceIn(0f, 1f)
                     },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    PageArrow(previous = true, enabled = ready && page > 0, arrowSize) { page-- }
+                    PageArrow(previous = true, enabled = ready && page > 0, arrowSize) {
+                        pageTurn = PageTurn(page, page - 1)
+                    }
                     Spacer(Modifier.width(width + side - arrowSize))
-                    PageArrow(previous = false, enabled = ready && page < card.pages.lastIndex, arrowSize) { page++ }
+                    PageArrow(previous = false, enabled = ready && page < card.pages.lastIndex, arrowSize) {
+                        pageTurn = PageTurn(page, page + 1)
+                    }
                 }
             }
         }
@@ -152,18 +195,28 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
 }
 
 @Composable
-private fun ReportPages(card: ReportCover, page: Int) {
-    AnimatedContent(
-        targetState = page,
-        modifier = Modifier.fillMaxSize(),
-        transitionSpec = {
-            val direction = if (targetState > initialState) 1 else -1
-            (slideInHorizontally(tween(260)) { direction * it / 4 } + fadeIn(tween(220)))
-                .togetherWith(slideOutHorizontally(tween(260)) { -direction * it / 4 } + fadeOut(tween(180)))
-        },
-        label = "Report page"
-    ) { index ->
-        Box(Modifier.fillMaxSize(), content = card.pages[index])
+private fun ReportDeck(card: ReportCover, page: Int, turn: PageTurn?) {
+    val shape = SaltTheme.shapes.large
+    val stack = if (turn == null) listOf(page) else listOf(turn.target, page)
+    for (index in stack) {
+        key(index) {
+            val motion = if (turn != null && index == page) {
+                Modifier.zIndex(if (turn.progress.value < 0.5f) 1f else -1f)
+                    .graphicsLayer {
+                        val phase = turn.progress.value
+                        rotationY = turn.direction * phase * 180f
+                        translationX = turn.direction * size.width * 0.22f * sin(PI * phase).toFloat()
+                        cameraDistance = size.width * 3
+                    }
+            } else {
+                Modifier
+            }
+            Box(
+                Modifier.fillMaxSize().then(motion).clip(shape).background(SaltTheme.colors.popup)
+                    .border(1.dp, SaltTheme.colors.stroke, shape),
+                content = card.pages[index]
+            )
+        }
     }
 }
 
