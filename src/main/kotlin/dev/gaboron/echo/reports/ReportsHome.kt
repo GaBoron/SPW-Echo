@@ -50,13 +50,14 @@ import com.moriafly.salt.ui.dialog.BasicAdaptiveDialog
 import dev.gaboron.echo.CaptureStatus
 import dev.gaboron.echo.ListeningReport
 import dev.gaboron.echo.ReportService
+import dev.gaboron.echo.reports.editions.month.y2026m12.December2026
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.util.function.Supplier
 
 internal data class ReportCover(
     val title: String,
-    val open: () -> Unit,
+    val open: (() -> Unit)?,
     val content: @Composable BoxScope.() -> Unit
 )
 
@@ -91,12 +92,15 @@ internal fun ReportsHome(
     val (yearly, monthly) = collection.reports().partition { it.yearly() }
     val cover: (ListeningReport) -> ReportCover = { report ->
         ReportCover(reportTitle(report), { opened = report }) {
-            Text(
-                reportTitle(report),
-                Modifier.align(Alignment.Center).padding(12.dp),
-                style = SaltTheme.textStyles.largeTitle,
-                textAlign = TextAlign.Center
-            )
+            when (report.id()) {
+                December2026.period -> December2026.Cover()
+                else -> Text(
+                    reportTitle(report),
+                    Modifier.align(Alignment.Center).padding(12.dp),
+                    style = SaltTheme.textStyles.largeTitle,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
     ReportsOverview(status, monthly.map(cover), yearly.map(cover), Modifier.padding(padding))
@@ -186,13 +190,15 @@ private fun ReportShelf(reports: List<ReportCover>) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     for (report in group) {
                         val shape = SaltTheme.shapes.large
+                        val interaction = report.open?.let { Modifier.clickable(role = Role.Button, onClick = it) }
+                            ?: Modifier
                         Box(
-                            modifier = Modifier.weight(1f).aspectRatio(0.78f)
+                            modifier = Modifier.weight(1f).aspectRatio(9f / 16f)
                                 .clip(shape).background(SaltTheme.colors.popup)
                                 .border(1.dp, SaltTheme.colors.stroke, shape).semantics {
                                     contentDescription = report.title
                                 }
-                                .clickable(role = Role.Button, onClick = report.open),
+                                .then(interaction),
                             content = report.content
                         )
                     }
