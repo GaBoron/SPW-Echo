@@ -3,6 +3,7 @@
 package dev.gaboron.echo.reports
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -30,9 +31,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -58,14 +61,18 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val PAGE_TURN_MS = 400
+private const val PAGE_TURN_MS = 510
+// Skiko multiplies cameraDistance by 72 when projecting a layer in pixels.
+private const val CAMERA_DISTANCE_PER_PIXEL = 1.45f / 72f
+private val rewindTravelEasing = CubicBezierEasing(0.35f, 0.12f, 0.65f, 0.88f)
 
-private enum class ReturnMotion { FullTurn, ToCover, AfterPageTurn }
+private enum class ReturnMotion { Cover, Pages }
 
-private class PageTurn(from: Int, val target: Int) {
+private class PageTurn(from: Int, val target: Int, val durationMs: Int = PAGE_TURN_MS) {
     val direction = if (target > from) -1f else 1f
     val progress = Animatable(0f)
 }
@@ -78,43 +85,40 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
     var returning by remember { mutableStateOf<ReturnMotion?>(null) }
     val close: () -> Unit = {
         if (returning == null) {
-            val active = pageTurn
-            returning = when {
-                active != null && active.target != 0 -> ReturnMotion.AfterPageTurn
-                active != null || page != 0 -> ReturnMotion.ToCover
-                else -> ReturnMotion.FullTurn
-            }
+            returning = if (page == 0 && pageTurn == null) ReturnMotion.Cover else ReturnMotion.Pages
         }
     }
     LaunchedEffect(pageTurn) {
         val active = pageTurn ?: return@LaunchedEffect
-        active.progress.animateTo(1f, tween(PAGE_TURN_MS, easing = FastOutSlowInEasing))
+        active.progress.animateTo(1f, tween(active.durationMs, easing = FastOutSlowInEasing))
         page = active.target
         pageTurn = null
     }
     LaunchedEffect(returning) {
-        val motion = returning
-        if (motion == null) {
-            travel.animateTo(1f, tween(660, easing = FastOutSlowInEasing))
-            return@LaunchedEffect
-        }
-        val duration = when (motion) {
-            ReturnMotion.FullTurn -> (560 * travel.value).roundToInt().coerceAtLeast(1)
-            ReturnMotion.ToCover -> 590
-            ReturnMotion.AfterPageTurn -> 870
-        }
-        coroutineScope {
-            launch { travel.animateTo(0f, tween(duration, easing = FastOutSlowInEasing)) }
-            if (motion != ReturnMotion.FullTurn) {
-                // Continue the in-flight flip while the deck starts its journey back to the shelf.
-                snapshotFlow { pageTurn }.first { it == null }
-                if (page != 0) {
-                    pageTurn = PageTurn(page, 0)
+        when (returning) {
+            null -> travel.animateTo(1f, tween(770, easing = FastOutSlowInEasing))
+            ReturnMotion.Cover -> {
+                val duration = (675 * travel.value).roundToInt().coerceAtLeast(1)
+                travel.animateTo(0f, tween(duration, easing = FastOutSlowInEasing))
+                onClosed()
+            }
+            ReturnMotion.Pages -> {
+                val active = pageTurn
+                val depth = active?.target ?: page
+                val rewindDuration = (1_200 / depth.coerceAtLeast(1)).coerceIn(240, 420)
+                val duration = (active?.durationMs ?: 0) + depth * rewindDuration + 100
+                coroutineScope {
+                    launch { travel.animateTo(0f, tween(duration, easing = rewindTravelEasing)) }
+                    // Preserve an in-flight flip and then reveal every preceding face during the return.
                     snapshotFlow { pageTurn }.first { it == null }
+                    while (page > 0) {
+                        pageTurn = PageTurn(page, page - 1, rewindDuration)
+                        snapshotFlow { pageTurn }.first { it == null }
+                    }
                 }
+                onClosed()
             }
         }
-        onClosed()
     }
 
     Popup(
@@ -147,7 +151,8 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
             )
 
             val phase = travel.value
-            val fullTurn = returning == null || returning == ReturnMotion.FullTurn
+            val fullTurn = returning != ReturnMotion.Pages
+            val shape = SaltTheme.shapes.large
             Box(
                 Modifier
                     .absoluteOffset {
@@ -157,11 +162,20 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
                     .size(width, height)
                     .graphicsLayer {
                         val bounds = lerp(origin(), destination, travel.value)
-                        scaleX = bounds.width / destination.width
-                        scaleY = bounds.height / destination.height
-                        // The same rendered face turns through 180 degrees to show its mirrored back.
-                        rotationY = if (fullTurn) travel.value * 360f else 0f
-                        cameraDistance = size.width * 3
+                        val swing = turnArc(travel.value)
+                        val angle = travel.value * 360f
+                        val clearance = if (fullTurn) turnClearance(angle, swing) else 1f
+                        scaleX = bounds.width / destination.width * clearance
+                        scaleY = bounds.height / destination.height * clearance
+                        if (fullTurn) {
+                            // Keeping one face through the entire turn also mirrors the artwork on the back.
+                            rotationY = angle
+                            rotationX = -12f * swing
+                            rotationZ = -5f * turnArc(travel.value * 2)
+                        }
+                        cameraDistance = size.width * CAMERA_DISTANCE_PER_PIXEL
+                        this.shape = shape
+                        shadowElevation = (12.dp * travel.value + 17.dp * swing).toPx()
                     }
                     .pointerInput(Unit) {
                         // Captures empty areas of the report while leaving its children interactive.
@@ -169,7 +183,7 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
                     }
                     .semantics { contentDescription = card.title }
             ) {
-                ReportDeck(card, page, pageTurn)
+                ReportDeck(card, page, pageTurn) { if (fullTurn) travel.value * 360f else 0f }
             }
 
             if (phase > 0.86f) {
@@ -195,28 +209,62 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
 }
 
 @Composable
-private fun ReportDeck(card: ReportCover, page: Int, turn: PageTurn?) {
+private fun ReportDeck(card: ReportCover, page: Int, turn: PageTurn?, deckAngle: () -> Float) {
     val shape = SaltTheme.shapes.large
     val stack = if (turn == null) listOf(page) else listOf(turn.target, page)
     for (index in stack) {
         key(index) {
-            val motion = if (turn != null && index == page) {
-                Modifier.zIndex(if (turn.progress.value < 0.5f) 1f else -1f)
+            val flipping = turn?.takeIf { index == page }
+            val motion = if (flipping != null) {
+                Modifier.zIndex(if (flipping.progress.value < 0.5f) 1f else -1f)
                     .graphicsLayer {
-                        val phase = turn.progress.value
-                        rotationY = turn.direction * phase * 180f
-                        translationX = turn.direction * size.width * 0.22f * sin(PI * phase).toFloat()
-                        cameraDistance = size.width * 3
+                        val phase = flipping.progress.value
+                        val swing = turnArc(phase)
+                        val angle = flipping.direction * phase * 180f
+                        val clearance = turnClearance(angle, swing)
+                        scaleX = clearance
+                        scaleY = clearance
+                        rotationY = angle
+                        rotationX = -15f * swing
+                        rotationZ = flipping.direction * 7f * swing
+                        translationX = flipping.direction * size.width * 0.24f * swing
+                        translationY = -size.height * 0.045f * swing
+                        cameraDistance = size.width * CAMERA_DISTANCE_PER_PIXEL
+                        this.shape = shape
+                        shadowElevation = (26.dp * swing).toPx()
                     }
             } else {
                 Modifier
             }
             Box(
                 Modifier.fillMaxSize().then(motion).clip(shape).background(SaltTheme.colors.popup)
-                    .border(1.dp, SaltTheme.colors.stroke, shape),
+                    .border(1.dp, SaltTheme.colors.stroke, shape)
+                    .turnLighting {
+                        if (flipping == null) deckAngle() else flipping.direction * flipping.progress.value * 180f
+                    },
                 content = card.pages[index]
             )
         }
+    }
+}
+
+private fun turnArc(phase: Float): Float = sin(PI * phase).toFloat()
+
+private fun turnClearance(angle: Float, swing: Float): Float {
+    val depth = abs(turnArc(angle / 180f))
+    return 1f - 0.34f * depth - 0.09f * swing
+}
+
+private fun Modifier.turnLighting(angle: () -> Float): Modifier = drawWithContent {
+    drawContent()
+    val normal = turnArc(angle() / 180f)
+    val strength = abs(normal)
+    if (strength > 0.005f) {
+        val light = Color.White.copy(alpha = 0.24f * strength)
+        val shade = Color.Black.copy(alpha = 0.38f * strength)
+        val left = if (normal > 0) light else shade
+        val right = if (normal > 0) shade else light
+        drawRect(Brush.horizontalGradient(0f to left, 0.52f to Color.Transparent, 1f to right))
     }
 }
 
