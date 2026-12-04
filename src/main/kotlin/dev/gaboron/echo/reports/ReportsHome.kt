@@ -25,13 +25,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -45,8 +50,6 @@ import androidx.compose.ui.unit.sp
 import com.moriafly.salt.ui.ItemDivider
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
-import com.moriafly.salt.ui.dialog.AdaptiveDialogSize
-import com.moriafly.salt.ui.dialog.BasicAdaptiveDialog
 import dev.gaboron.echo.CaptureStatus
 import dev.gaboron.echo.ListeningReport
 import dev.gaboron.echo.ReportService
@@ -56,10 +59,13 @@ import kotlinx.coroutines.isActive
 import java.util.function.Supplier
 
 internal data class ReportCover(
+    val id: String,
     val title: String,
-    val open: (() -> Unit)?,
-    val content: @Composable BoxScope.() -> Unit
+    val content: @Composable BoxScope.() -> Unit,
+    val pages: List<@Composable BoxScope.() -> Unit> = listOf(content)
 )
+
+internal const val REPORT_CARD_RATIO = 9f / 16f
 
 @Composable
 internal fun rememberReportCollection(service: ReportService): State<ReportService.Collection> =
@@ -88,10 +94,13 @@ internal fun ReportsHome(
     LaunchedEffect(visible, unread, service) {
         if (visible) service.acknowledge(unread)
     }
-    var opened by remember { mutableStateOf<ListeningReport?>(null) }
+    var opened by remember { mutableStateOf<OpenedReport?>(null) }
+    LaunchedEffect(visible) {
+        if (!visible) opened = null
+    }
     val (yearly, monthly) = collection.reports().partition { it.yearly() }
-    val cover: (ListeningReport) -> ReportCover = { report ->
-        ReportCover(reportTitle(report), { opened = report }) {
+    val card: (ListeningReport) -> ReportCover = { report ->
+        val cover: @Composable BoxScope.() -> Unit = {
             when (report.id()) {
                 December2026.period -> December2026.Cover()
                 else -> Text(
@@ -102,28 +111,37 @@ internal fun ReportsHome(
                 )
             }
         }
+        ReportCover(report.id(), reportTitle(report), cover, listOf(cover, { ReportSummary(report) }))
     }
-    ReportsOverview(status, monthly.map(cover), yearly.map(cover), Modifier.padding(padding))
-    if (visible) opened?.let { BasicReport(it) { opened = null } }
+    val monthlyCovers = monthly.map(card)
+    ReportsOverview(
+        status, monthlyCovers, yearly.map(card), Modifier.padding(padding),
+        openedId = opened?.card?.id,
+        onOpen = { cover, origin -> if (visible && opened == null) opened = OpenedReport(cover, origin) }
+    )
+    if (visible) {
+        opened?.let { current ->
+            ReportViewer(current.card, current.origin) { opened = null }
+        }
+    }
 }
+
+private class OpenedReport(val card: ReportCover, val origin: () -> Rect)
 
 private fun reportTitle(report: ListeningReport): String =
     if (report.yearly()) "${report.start().year} 年" else "${report.start().year} 年 ${report.start().monthValue} 月"
 
 @Composable
-private fun BasicReport(report: ListeningReport, close: () -> Unit) {
-    BasicAdaptiveDialog(close, AdaptiveDialogSize.Max) {
-        Column(
-            Modifier.widthIn(max = 360.dp).fillMaxWidth().clip(SaltTheme.shapes.large)
-                .background(SaltTheme.colors.popup).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(reportTitle(report), style = SaltTheme.textStyles.largeTitle)
-            val seconds = report.listeningMs() / 1_000
-            Text("收听时长 ${seconds / 3_600} 小时 ${seconds / 60 % 60} 分 ${seconds % 60} 秒")
-            Text("活跃 ${report.activeDays()} 天 · 收听 ${report.tracksHeard()} 首")
-            if (report.damagedFrames() > 0) Text("部分周记录损坏，报告使用可读取的数据。")
-        }
+private fun ReportSummary(report: ListeningReport) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(reportTitle(report), style = SaltTheme.textStyles.largeTitle)
+        val seconds = report.listeningMs() / 1_000
+        Text("收听时长 ${seconds / 3_600} 小时 ${seconds / 60 % 60} 分 ${seconds % 60} 秒")
+        Text("活跃 ${report.activeDays()} 天 · 收听 ${report.tracksHeard()} 首")
+        if (report.damagedFrames() > 0) Text("部分周记录损坏，报告使用可读取的数据。")
     }
 }
 
@@ -132,7 +150,9 @@ internal fun ReportsOverview(
     status: CaptureStatus,
     monthly: List<ReportCover>,
     yearly: List<ReportCover>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    openedId: String?,
+    onOpen: (ReportCover, () -> Rect) -> Unit
 ) {
     Column(modifier.fillMaxSize()) {
         Box(
@@ -143,9 +163,9 @@ internal fun ReportsOverview(
                 Modifier.widthIn(max = 1120.dp).fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                ReportSection("月度报告", monthly)
+                ReportSection("月度报告", monthly, openedId, onOpen)
                 ItemDivider()
-                ReportSection("年度报告", yearly)
+                ReportSection("年度报告", yearly, openedId, onOpen)
             }
         }
         CaptureFooter(status)
@@ -153,7 +173,12 @@ internal fun ReportsOverview(
 }
 
 @Composable
-private fun ReportSection(title: String, reports: List<ReportCover>) {
+private fun ReportSection(
+    title: String,
+    reports: List<ReportCover>,
+    openedId: String?,
+    onOpen: (ReportCover, () -> Rect) -> Unit
+) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
             title,
@@ -175,13 +200,13 @@ private fun ReportSection(title: String, reports: List<ReportCover>) {
                 )
             }
         } else {
-            ReportShelf(reports)
+            ReportShelf(reports, openedId, onOpen)
         }
     }
 }
 
 @Composable
-private fun ReportShelf(reports: List<ReportCover>) {
+private fun ReportShelf(reports: List<ReportCover>, openedId: String?, onOpen: (ReportCover, () -> Rect) -> Unit) {
     val gap = 16.dp
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns = ((maxWidth + gap) / (148.dp + gap)).toInt().coerceIn(1, 4)
@@ -189,24 +214,37 @@ private fun ReportShelf(reports: List<ReportCover>) {
             for (group in reports.chunked(columns)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     for (report in group) {
-                        val shape = SaltTheme.shapes.large
-                        val interaction = report.open?.let { Modifier.clickable(role = Role.Button, onClick = it) }
-                            ?: Modifier
-                        Box(
-                            modifier = Modifier.weight(1f).aspectRatio(9f / 16f)
-                                .clip(shape).background(SaltTheme.colors.popup)
-                                .border(1.dp, SaltTheme.colors.stroke, shape).semantics {
-                                    contentDescription = report.title
-                                }
-                                .then(interaction),
-                            content = report.content
-                        )
+                        key(report.id) {
+                            ShelfCard(report, openedId == report.id, Modifier.weight(1f), onOpen)
+                        }
                     }
                     repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ShelfCard(
+    report: ReportCover,
+    opened: Boolean,
+    modifier: Modifier,
+    onOpen: (ReportCover, () -> Rect) -> Unit
+) {
+    val shape = SaltTheme.shapes.large
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    Box(
+        modifier.aspectRatio(REPORT_CARD_RATIO)
+            .onGloballyPositioned { bounds = it.boundsInWindow(clipBounds = false) }
+            .alpha(if (opened) 0f else 1f)
+            .clip(shape).background(SaltTheme.colors.popup)
+            .border(1.dp, SaltTheme.colors.stroke, shape).semantics { contentDescription = report.title }
+            .clickable(role = Role.Button, enabled = !opened) {
+                if (!bounds.isEmpty) onOpen(report) { bounds }
+            },
+        content = report.content
+    )
 }
 
 @Composable
