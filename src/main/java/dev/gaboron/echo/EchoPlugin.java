@@ -1,0 +1,111 @@
+package dev.gaboron.echo;
+
+import com.xuncorp.spw.workshop.api.*;
+import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem;
+
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+
+public final class EchoPlugin extends SpwPlugin {
+    static volatile EchoRuntime active;
+    private static CompletableFuture<Void> previousStop = CompletableFuture.completedFuture(null);
+    private EchoRuntime runtime;
+    private Thread shutdownHook;
+
+    public EchoPlugin(PluginContext context) {
+        super(context);
+    }
+
+    @Override
+    public void start() {
+        synchronized (EchoPlugin.class) {
+            var context = getPluginContext();
+            runtime = new EchoRuntime(EchoPaths.defaultDirectory(), Map.of(
+                    "spwVersion", context.getSpwVersion(), "echoVersion", context.getPluginVersion(),
+                    "channel", context.getSpwChannel().name(), "os", System.getProperty("os.name"),
+                    "api", "0.1.0-dev24"), new EchoRuntime.Host() {
+                @Override public boolean playing() {
+                    return WorkshopApi.playback().isPlaying();
+                }
+
+                @Override public Track current() {
+                    var item = WorkshopApi.playback().getCurrentMediaItem();
+                    return item == null ? null : track(item, false);
+                }
+
+                @Override public CompletionStage<List<Track>> library() {
+                    return WorkshopApi.library().getAllTracks().thenApplyAsync(
+                            items -> items.stream().map(item -> track(item, false)).toList());
+                }
+
+                @Override public CompletionStage<String> artwork(String id) {
+                    return WorkshopApi.library().getCoverById(id).thenApplyAsync(
+                            bytes -> bytes == null ? null : Track.fingerprint(bytes));
+                }
+            });
+            var next = runtime;
+            previousStop.handle((ignored, error) -> {
+                synchronized (EchoPlugin.class) {
+                    if (runtime == next) {
+                        next.start();
+                        active = next;
+                    }
+                }
+                return null;
+            });
+            shutdownHook = new Thread(() -> {
+                try {
+                    next.stop().get(4, TimeUnit.SECONDS);
+                } catch (Exception problem) {
+                    System.getLogger(EchoPlugin.class.getName()).log(System.Logger.Level.WARNING,
+                            "Echo shutdown flush did not complete", problem);
+                }
+            }, "echo-shutdown");
+            Runtime.getRuntime().addShutdownHook(shutdownHook);
+        }
+    }
+
+    @Override
+    public void stop() {
+        synchronized (EchoPlugin.class) {
+            if (runtime == null) return;
+            if (active == runtime) active = null;
+            previousStop = CompletableFuture.allOf(previousStop.handle((ignored, error) -> null), runtime.stop());
+            runtime = null;
+            // Keep the hook registered until the asynchronous close has finished.
+            var hook = shutdownHook;
+            previousStop.whenComplete((ignored, error) -> {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(hook);
+                } catch (IllegalStateException ignoredAtShutdown) {
+                    // The hook is running or about to run.
+                }
+            });
+        }
+    }
+
+    static Track track(MediaItem item, boolean lightweight) {
+        var fields = new LinkedHashMap<String, String>();
+        put(fields, "title", item.getTitle());
+        put(fields, "artistsRaw", item.getArtist());
+        put(fields, "album", item.getAlbum());
+        put(fields, "albumArtistsRaw", item.getAlbumArtist());
+        if (!lightweight) {
+            put(fields, "genreRaw", item.getGenre());
+            if (item.getYear() != 0) fields.put("year", Integer.toString(item.getYear()));
+            if (item.getNumber() != 0) fields.put("discTrackNumber", Integer.toString(item.getNumber()));
+            if (item.getDuration() > 0) fields.put("durationMs", Long.toString(item.getDuration()));
+            fields.put("favorite", Boolean.toString(item.isFavorite()));
+            fields.put("readable", Boolean.toString(item.getReadable()));
+        }
+        return new Track(item.getId(), Track.fingerprint(item.getPath()), Map.copyOf(fields));
+    }
+
+    private static void put(Map<String, String> fields, String key, String value) {
+        if (!value.isEmpty()) fields.put(key, value);
+    }
+
+}

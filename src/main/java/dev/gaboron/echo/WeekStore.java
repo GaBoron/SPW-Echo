@@ -1,0 +1,327 @@
+package dev.gaboron.echo;
+
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.time.*;
+import java.time.temporal.TemporalAdjusters;
+import java.util.*;
+import java.util.function.Consumer;
+import java.util.zip.CRC32C;
+import java.util.zip.Deflater;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.Inflater;
+import java.util.zip.InflaterInputStream;
+
+import static java.nio.file.StandardOpenOption.*;
+
+/** Append-only database. Each compressed frame is independently readable and recoverable. */
+final class WeekStore {
+    static final int BATCH_SIZE = 128;
+    static final int FORMAT = 1;
+    private static final long MAGIC = 0x4543484f7fa01db3L;
+    private static final int MAX_FRAME = 8 * 1024 * 1024;
+    private static final int MAX_INFLATED = 16 * 1024 * 1024;
+    private static final int MAX_TEXT = 1024 * 1024;
+    private static final String SUFFIX = ".echo";
+    // The preset dictionary is part of format 1. Each append batch can decompress without earlier files.
+    private static final byte[] DICTIONARY = ("""
+            capture.enabled capture.paused capture.heartbeat capture.capabilities capture.unavailable capture.interrupted
+            storage.initialized storage.import storage.damage library.begin library.complete library.present
+            library.observed_added library.observed_removed track.snapshot track.embedded_artwork lyrics.timeline
+            lyrics.media_observed lyrics.native_fallback_requested session.open session.close identity.link identity.revoke
+            arts albumArtistsRaw artistsRaw title album genreRaw durationMs discTrackNumber previousFavorite favorite
+            locationFingerprint readable embeddedSha256 true false year spw.library spw.snapshot spw.lyrics_callback
+            clock.zone clock.discontinuity coverage.gap player.media player.state player.is_playing player.seek
+            player.position_discontinuity play.open play.close fromMs toMs previousObservedMs targetMs lastObservedMs
+            echo.maintenance echo.identity_pending spw.callback spw: local: reason reason precision source method value
+            state_Ready state_Idle state_Ended state_Buffering media_changed collector_closed position_discontinuity
+            is_playing_false observation_gap clock_or_observation_gap seek checkpoint bounded_by_position_samples
+            play.interval fromPositionMs toPositionMs fromMonotonicNs elapsedMs
+            storage.commit_anchor lastSuccessfulForceUtc previousForceUtc Asia/Shanghai
+            """).replace(" ", "\0").replace("\n", "\0").getBytes(StandardCharsets.UTF_8);
+
+    final Path root;
+    final ZoneId calendarZone;
+
+    WeekStore(Path root) throws IOException {
+        this(root, null);
+    }
+
+    WeekStore(Path root, ZoneId fallback) throws IOException {
+        this.root = root.toAbsolutePath().normalize();
+        var config = this.root.resolve("calendar-zone");
+        calendarZone = Files.exists(config) ? ZoneId.of(Files.readString(config).strip()) : fallback;
+        if (calendarZone == null) throw new IOException("Missing Echo calendar-zone in " + this.root);
+    }
+
+    void initialize() throws IOException {
+        var config = root.resolve("calendar-zone");
+        if (!Files.exists(config)) Files.writeString(config, calendarZone.getId(), CREATE_NEW);
+        if (!ZoneId.of(Files.readString(config).strip()).equals(calendarZone)) {
+            throw new IOException("Echo calendar-zone changed while opening " + root);
+        }
+    }
+
+    WriterLease lock() throws IOException {
+        Files.createDirectories(root);
+        var channel = FileChannel.open(root.resolve("writer.lock"), CREATE, WRITE);
+        FileLock lock = null;
+        try {
+            lock = channel.tryLock();
+            if (lock != null) return new WriterLease(channel, lock);
+        } catch (OverlappingFileLockException ignored) {
+            // A second writer in the same JVM is also prohibited.
+        } finally {
+            if (lock == null) channel.close();
+        }
+        throw new IOException("Echo data is already being written: " + root);
+    }
+
+    record WriterLease(FileChannel channel, FileLock lock) implements AutoCloseable {
+        @Override public void close() throws IOException {
+            try (channel; lock) {}
+        }
+    }
+
+    LocalDate week(long utc) {
+        return Instant.ofEpochMilli(utc).atZone(calendarZone).toLocalDate()
+                .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+    }
+
+    Path file(LocalDate monday) {
+        if (monday.getDayOfWeek() != DayOfWeek.MONDAY) throw new IllegalArgumentException("Expected a Monday");
+        return root.resolve(monday + SUFFIX);
+    }
+
+    List<Path> files() throws IOException {
+        try (var paths = Files.list(root)) {
+            return paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+                    .filter(path -> path.getFileName().toString().matches("\\d{4}-\\d{2}-\\d{2}\\.echo"))
+                    .sorted().toList();
+        }
+    }
+
+    void append(List<EchoEvent> events) throws IOException {
+        var weeks = new LinkedHashMap<LocalDate, List<EchoEvent>>();
+        for (var event : events) {
+            weeks.computeIfAbsent(week(event.time().utc()), key -> new ArrayList<>()).add(event);
+        }
+        for (var group : weeks.entrySet()) {
+            try (var out = FileChannel.open(file(group.getKey()), CREATE, WRITE, APPEND)) {
+                var batch = group.getValue();
+                for (int i = 0; i < batch.size(); i += BATCH_SIZE) {
+                    writeFrame(out, batch.subList(i, Math.min(i + BATCH_SIZE, batch.size())));
+                }
+                out.force(true);
+            }
+        }
+    }
+
+    private static void writeFrame(FileChannel out, List<EchoEvent> batch) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        var compressor = new Deflater(Deflater.DEFAULT_COMPRESSION, true);
+        compressor.setDictionary(DICTIONARY);
+        int inflated;
+        try (var data = new DataOutputStream(new DeflaterOutputStream(bytes, compressor))) {
+            data.writeInt(batch.size());
+            for (var event : batch) {
+                encode(data, event);
+                if (data.size() >= MAX_INFLATED) break;
+            }
+            inflated = data.size();
+        } finally {
+            compressor.end();
+        }
+        byte[] compressed = bytes.toByteArray();
+        if (compressed.length > MAX_FRAME || inflated >= MAX_INFLATED) {
+            if (batch.size() == 1) throw new IOException("Echo record exceeds maximum frame size");
+            int mid = batch.size() / 2;
+            writeFrame(out, batch.subList(0, mid));
+            writeFrame(out, batch.subList(mid, batch.size()));
+            return;
+        }
+        var header = ByteBuffer.allocate(20)
+                .putLong(MAGIC).putInt(FORMAT).putInt(compressed.length).putInt(checksum(compressed)).flip();
+        writeFully(out, header);
+        writeFully(out, ByteBuffer.wrap(compressed));
+    }
+
+    private static void writeFully(FileChannel out, ByteBuffer data) throws IOException {
+        while (data.hasRemaining()) out.write(data);
+    }
+
+    record Damage(Path file, long offset, String reason) {}
+
+    static void read(Path file, Consumer<EchoEvent> events, Consumer<Damage> damage) throws IOException {
+        try (var in = new RandomAccessFile(file.toFile(), "r")) {
+            long size = in.length();
+            long start = 0;
+            while (start < size) {
+                in.seek(start);
+                if (size - start < 20 || in.readLong() != MAGIC) {
+                    damage.accept(new Damage(file, start, "unrecognized_or_incomplete_header"));
+                    start = findFrame(in, start + 1, size);
+                    continue;
+                }
+                int version = in.readInt();
+                if (version != FORMAT) throw new IOException("Unsupported Echo format " + version + " in " + file);
+                int length = in.readInt();
+                int crc = in.readInt();
+                if (length <= 0 || length > MAX_FRAME || length > size - in.getFilePointer()) {
+                    damage.accept(new Damage(file, start, "invalid_or_incomplete_frame_length"));
+                    start = findFrame(in, start + 1, size);
+                    continue;
+                }
+                byte[] compressed = new byte[length];
+                in.readFully(compressed);
+                try {
+                    if (checksum(compressed) != crc) throw new IOException("checksum_mismatch");
+                    decode(compressed).forEach(events);
+                    start += 20L + length;
+                } catch (IOException invalid) {
+                    damage.accept(new Damage(file, start, invalid.getMessage()));
+                    start = findFrame(in, start + 1, size);
+                }
+            }
+        }
+    }
+
+    private static long findFrame(RandomAccessFile in, long start, long end) throws IOException {
+        in.seek(start);
+        byte[] block = new byte[8192];
+        long signature = 0;
+        while (start < end) {
+            int count = in.read(block, 0, (int) Math.min(block.length, end - start));
+            if (count < 0) return end;
+            for (int i = 0; i < count; i++) {
+                signature = (signature << 8) | (block[i] & 0xffL);
+                if (signature == MAGIC) return start + i - 7;
+            }
+            start += count;
+        }
+        return end;
+    }
+
+    private static int checksum(byte[] bytes) {
+        var crc = new CRC32C();
+        crc.update(bytes);
+        return (int) crc.getValue();
+    }
+
+    private static void encode(DataOutputStream out, EchoEvent event) throws IOException {
+        var moment = event.time();
+        out.writeLong(moment.utc());
+        out.writeLong(moment.nanos());
+        string(out, moment.zone());
+        out.writeInt(moment.offset());
+        string(out, event.session());
+        out.writeLong(event.sequence());
+        string(out, event.type());
+        string(out, event.source());
+        string(out, event.play());
+        string(out, event.resource());
+        string(out, event.related());
+        string(out, event.importBatch());
+        out.writeBoolean(event.intervalStart() != null);
+        if (event.intervalStart() != null) out.writeLong(event.intervalStart());
+        if (event.data().size() > 128) throw new IOException("too_many_record_fields");
+        out.writeInt(event.data().size());
+        for (var field : event.data().entrySet()) {
+            string(out, field.getKey());
+            string(out, field.getValue());
+        }
+    }
+
+    private static List<EchoEvent> decode(byte[] compressed) throws IOException {
+        var decompressor = new Inflater(true);
+        decompressor.setDictionary(DICTIONARY);
+        // The JVM raw inflater may read one byte past the end of the DEFLATE stream.
+        var input = new SequenceInputStream(new ByteArrayInputStream(compressed), new ByteArrayInputStream(new byte[1]));
+        try (var in = new DataInputStream(new InflatedFrame(
+                new InflaterInputStream(input, decompressor)))) {
+            int count = in.readInt();
+            if (count < 1 || count > BATCH_SIZE) throw new IOException("invalid_record_count");
+            var batch = new ArrayList<EchoEvent>(count);
+            for (int i = 0; i < count; i++) {
+                var time = new Moment(in.readLong(), in.readLong(), required(in), in.readInt());
+                String session = required(in);
+                long seq = in.readLong();
+                String type = required(in);
+                String source = required(in);
+                String play = string(in);
+                String resource = string(in);
+                String related = string(in);
+                String imported = string(in);
+                Long from = in.readBoolean() ? in.readLong() : null;
+                int size = in.readInt();
+                if (size < 0 || size > 128) throw new IOException("invalid_record_field_count");
+                var data = new LinkedHashMap<String, String>();
+                for (int j = 0; j < size; j++) {
+                    if (data.put(required(in), required(in)) != null) throw new IOException("duplicate_record_field");
+                }
+                batch.add(new EchoEvent(time, session, seq, type, source, play, resource, related, data, from, imported));
+            }
+            if (in.read() != -1) throw new IOException("unexpected_record_data");
+            return batch;
+        } finally {
+            decompressor.end();
+        }
+    }
+
+    private static void string(DataOutputStream out, String value) throws IOException {
+        if (value == null) {
+            out.writeInt(-1);
+            return;
+        }
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_TEXT) throw new IOException("record_field_too_large");
+        out.writeInt(bytes.length);
+        out.write(bytes);
+    }
+
+    private static String required(DataInputStream in) throws IOException {
+        String value = string(in);
+        if (value == null) throw new IOException("missing_required_record_field");
+        return value;
+    }
+
+    private static String string(DataInputStream in) throws IOException {
+        int length = in.readInt();
+        if (length == -1) return null;
+        if (length < 0 || length > MAX_TEXT) throw new IOException("invalid_record_field_length");
+        byte[] bytes = in.readNBytes(length);
+        if (bytes.length != length) throw new EOFException("incomplete_record_field");
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private static final class InflatedFrame extends FilterInputStream {
+        private int remaining = MAX_INFLATED;
+
+        InflatedFrame(InputStream source) {
+            super(source);
+        }
+
+        @Override public int read() throws IOException {
+            checkLimit();
+            int value = super.read();
+            if (value >= 0) remaining--;
+            return value;
+        }
+
+        @Override public int read(byte[] bytes, int start, int count) throws IOException {
+            checkLimit();
+            int read = super.read(bytes, start, Math.min(remaining, count));
+            if (read > 0) remaining -= read;
+            return read;
+        }
+
+        private void checkLimit() throws IOException {
+            if (remaining == 0) throw new IOException("inflated_frame_too_large");
+        }
+    }
+}
