@@ -7,6 +7,7 @@ import java.nio.file.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.nio.file.StandardOpenOption.*;
 
@@ -14,12 +15,14 @@ import static java.nio.file.StandardOpenOption.*;
 public final class ReportService {
     private static final System.Logger LOG = System.getLogger(ReportService.class.getName());
     private static final long NEVER = Long.MAX_VALUE;
-    private static final long EMPTY_RETRY = Duration.ofHours(6).toMillis();
     private static final long ERROR_RETRY = Duration.ofMinutes(5).toMillis();
     private static final String REPORT_SUFFIX = ".report";
+    private static final String MISSED_SUFFIX = ".missed";
 
-    public record Collection(List<ListeningReport> reports, Set<String> unread) {
-        static final Collection EMPTY = new Collection(List.of(), Set.of());
+    public record LockedEdition(String id, LocalDate start, int requiredHours, boolean yearly, boolean attained) {}
+
+    public record Collection(List<ListeningReport> reports, Set<String> unread, List<LockedEdition> locked) {
+        static final Collection EMPTY = new Collection(List.of(), Set.of(), List.of());
     }
 
     private final Path directory;
@@ -29,9 +32,14 @@ public final class ReportService {
     private final Map<String, ListeningReport> published = new HashMap<>();
     private final Set<String> archived = new HashSet<>();
     private final Set<String> unread = new HashSet<>();
+    private final Set<String> attained = new HashSet<>();
+    private final Map<String, ListeningReport> settled = new HashMap<>();
+    private final Map<String, List<WeekStore.CommittedFile>> progressFiles = new HashMap<>();
     private final Map<String, Long> retry = new HashMap<>();
+    private final AtomicBoolean progressRequested = new AtomicBoolean();
     private volatile Collection collection = Collection.EMPTY;
     private volatile long nextCheck = NEVER;
+    private volatile boolean preparing;
     private List<ReportEdition> editions = List.of();
 
     ReportService(Path root, Clock clock) {
@@ -41,6 +49,12 @@ public final class ReportService {
 
     public Collection collection() {
         return collection;
+    }
+
+    public void refreshProgress() {
+        if (collection.locked().stream().anyMatch(edition -> !edition.attained())) {
+            progressRequested.set(true);
+        }
     }
 
     void start(ZoneId zone) {
@@ -56,7 +70,7 @@ public final class ReportService {
             loadCollection();
             try {
                 editions = List.copyOf(catalog.read());
-                schedule(zone);
+                updateShelf(zone, clock.millis());
             } catch (IOException failure) {
                 LOG.log(System.Logger.Level.WARNING, "Could not load Echo report catalog", failure);
             }
@@ -64,26 +78,34 @@ public final class ReportService {
     }
 
     boolean due(long time) {
-        return time >= nextCheck;
+        return !preparing && (time >= nextCheck || progressRequested.get());
     }
 
     // Called by the history writer directly after flushing the last observations.
     void prepare(WeekStore store, long time) {
-        nextCheck = NEVER;
+        preparing = true;
+        boolean refresh = progressRequested.getAndSet(false);
         try {
             var files = store.committedFiles();
             submit(() -> {
-                for (var edition : editions) {
-                    if (Thread.currentThread().isInterrupted()) return;
-                    if (!archived.contains(edition.id()) && eligibleAt(edition, store.calendarZone) <= time) {
-                        generate(edition, store, files);
+                try {
+                    for (var edition : editions) {
+                        if (Thread.currentThread().isInterrupted()) return;
+                        if (archived.contains(edition.id())) continue;
+                        if (eligibleAt(edition, store.calendarZone, time) <= time) {
+                            settle(edition, store, files, time);
+                        } else if (refresh && inProgress(edition, store.calendarZone, time)) {
+                            updateProgress(edition, store, files);
+                        }
                     }
+                    updateShelf(store.calendarZone, time);
+                } finally {
+                    preparing = false;
                 }
-                publishCollection();
-                schedule(store.calendarZone);
             });
         } catch (IOException failure) {
             nextCheck = time + ERROR_RETRY;
+            preparing = false;
             LOG.log(System.Logger.Level.WARNING, "Could not read committed Echo report history", failure);
         }
     }
@@ -106,7 +128,7 @@ public final class ReportService {
                     LOG.log(System.Logger.Level.WARNING, "Could not acknowledge Echo report " + id, failure);
                 }
             }
-            publishCollection();
+            publishCollection(collection.locked());
         });
     }
 
@@ -123,64 +145,139 @@ public final class ReportService {
         }
     }
 
-    private void schedule(ZoneId zone) {
-        nextCheck = editions.stream().filter(edition -> !archived.contains(edition.id()))
-                .mapToLong(edition -> eligibleAt(edition, zone)).min().orElse(NEVER);
-    }
-
-    private long eligibleAt(ReportEdition edition, ZoneId zone) {
-        return Math.max(edition.releaseMillis(zone), retry.getOrDefault(edition.id(), Long.MIN_VALUE));
-    }
-
-    private void generate(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files) {
-        try {
-            var stats = new ReportStatistics(edition, store.calendarZone);
-            var start = store.week(edition.start().atStartOfDay(store.calendarZone).toInstant().toEpochMilli());
-            var end = store.week(edition.end().atStartOfDay(store.calendarZone).toInstant().toEpochMilli());
-            var seen = new HashSet<String>();
-            int[] damage = {0};
-            for (var file : files) {
-                if (Thread.currentThread().isInterrupted()) return;
-                var week = LocalDate.parse(file.path().getFileName().toString().substring(0, 10));
-                if (week.isBefore(start) || week.isAfter(end)) continue;
-                WeekStore.read(file, event -> {
-                    if (event.type().startsWith("play.") && seen.add(event.id())) stats.accept(event);
-                }, ignored -> damage[0]++);
+    private void updateShelf(ZoneId zone, long time) {
+        long next = NEVER;
+        var locked = new ArrayList<LockedEdition>();
+        for (var edition : editions) {
+            if (archived.contains(edition.id())) continue;
+            var id = edition.id();
+            next = Math.min(next, eligibleAt(edition, zone, time));
+            if (inProgress(edition, zone, time) || settled.containsKey(id)) {
+                locked.add(new LockedEdition(id, edition.start(), edition.requiredHours(), edition.yearly(),
+                        attained.contains(id) || settled.containsKey(id)));
             }
-            var report = stats.finish(clock.instant(), damage[0]);
-            if (report == null) {
-                retry.put(edition.id(), clock.millis() + EMPTY_RETRY);
-            } else if (!Thread.currentThread().isInterrupted()) {
-                save(report);
-                archived.add(report.id());
-                published.put(report.id(), report);
-                if (!Files.isRegularFile(directory.resolve(report.id() + ".seen"), LinkOption.NOFOLLOW_LINKS)) {
-                    unread.add(report.id());
-                }
-                retry.remove(report.id());
+        }
+        locked.sort(Comparator.comparing(LockedEdition::start).reversed());
+        publishCollection(List.copyOf(locked));
+        nextCheck = next;
+    }
+
+    private static long startsAt(ReportEdition edition, ZoneId zone) {
+        return edition.start().atStartOfDay(zone).toInstant().toEpochMilli();
+    }
+
+    private static boolean inProgress(ReportEdition edition, ZoneId zone, long time) {
+        return time >= startsAt(edition, zone) && time < edition.settlementMillis(zone);
+    }
+
+    private long eligibleAt(ReportEdition edition, ZoneId zone, long time) {
+        long start = startsAt(edition, zone);
+        if (time < start) return start;
+        long due = settled.containsKey(edition.id()) ? edition.releaseMillis(zone) : edition.settlementMillis(zone);
+        return Math.max(due, retry.getOrDefault(edition.id(), Long.MIN_VALUE));
+    }
+
+    private void updateProgress(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files) {
+        var id = edition.id();
+        if (attained.contains(id) || files.equals(progressFiles.get(id))) return;
+        try {
+            if (scan(edition, store, files, true) != null) {
+                attained.add(id);
+                progressFiles.remove(id);
+            } else {
+                progressFiles.put(id, files);
             }
         } catch (IOException | RuntimeException failure) {
-            if (!Thread.currentThread().isInterrupted()) {
-                retry.put(edition.id(), clock.millis() + ERROR_RETRY);
-                LOG.log(System.Logger.Level.WARNING, "Could not generate Echo report " + edition.id(), failure);
-            }
+            LOG.log(System.Logger.Level.WARNING, "Could not check Echo listening progress for " + id, failure);
         }
     }
 
-    private void publishCollection() {
+    private void settle(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files, long time) {
+        var id = edition.id();
+        try {
+            var report = settled.get(id);
+            if (report == null) {
+                report = scan(edition, store, files, false);
+                if (Thread.currentThread().isInterrupted()) return;
+                if (report == null) {
+                    markMissed(id);
+                    finish(id);
+                    return;
+                }
+                settled.put(id, report);
+                attained.remove(id);
+                progressFiles.remove(id);
+            }
+            if (time < edition.releaseMillis(store.calendarZone)) {
+                retry.remove(id);
+                return;
+            }
+            save(report);
+            published.put(id, report);
+            if (!Files.isRegularFile(directory.resolve(id + ".seen"), LinkOption.NOFOLLOW_LINKS)) {
+                unread.add(id);
+            }
+            finish(id);
+        } catch (IOException | RuntimeException failure) {
+            if (Thread.currentThread().isInterrupted()) return;
+            retry.put(id, time + ERROR_RETRY);
+            LOG.log(System.Logger.Level.WARNING, "Could not settle Echo report " + id, failure);
+        }
+    }
+
+    private ListeningReport scan(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files,
+                                 boolean onlyMinimum) throws IOException {
+        var stats = new ReportStatistics(edition, store.calendarZone);
+        var start = store.week(startsAt(edition, store.calendarZone));
+        var end = store.week(edition.end().atStartOfDay(store.calendarZone).toInstant().toEpochMilli());
+        var seen = new HashSet<String>();
+        int[] damage = {0};
+        for (var file : files) {
+            if (Thread.currentThread().isInterrupted()) return null;
+            var week = LocalDate.parse(file.path().getFileName().toString().substring(0, 10));
+            if (week.isBefore(start) || week.isAfter(end)) continue;
+            WeekStore.read(file, event -> {
+                if (onlyMinimum && (stats.reachedMinimum() || !event.type().equals("play.interval"))) return;
+                if (event.type().startsWith("play.") && seen.add(event.id())) stats.accept(event);
+            }, ignored -> damage[0]++);
+            if (onlyMinimum && stats.reachedMinimum()) break;
+        }
+        return stats.reachedMinimum() ? stats.finish(clock.instant(), damage[0]) : null;
+    }
+
+    private void markMissed(String id) throws IOException {
+        Files.createDirectories(directory);
+        var marker = directory.resolve(id + MISSED_SUFFIX);
+        try {
+            Files.createFile(marker);
+        } catch (FileAlreadyExistsException exists) {
+            if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) throw exists;
+        }
+    }
+
+    private void finish(String id) {
+        archived.add(id);
+        retry.remove(id);
+        attained.remove(id);
+        settled.remove(id);
+        progressFiles.remove(id);
+    }
+
+    private void publishCollection(List<LockedEdition> locked) {
         var sorted = published.values().stream()
                 .sorted(Comparator.comparing(ListeningReport::start).reversed().thenComparing(ListeningReport::id))
                 .toList();
-        collection = new Collection(sorted, Set.copyOf(unread));
+        collection = new Collection(sorted, Set.copyOf(unread), locked);
     }
 
     private void loadCollection() {
         try (var files = Files.list(directory)) {
-            for (var file : files.filter(path -> path.getFileName().toString().matches("[0-9]{4}(-[0-9]{2})?\\.report"))
+            for (var file : files.filter(path -> path.getFileName().toString().matches("[0-9]{4}(-[0-9]{2})?\\.(report|missed)"))
                     .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList()) {
                 var name = file.getFileName().toString();
-                var id = name.substring(0, name.length() - REPORT_SUFFIX.length());
+                var id = name.substring(0, name.lastIndexOf('.'));
                 archived.add(id);
+                if (name.endsWith(MISSED_SUFFIX)) continue;
                 try {
                     published.put(id, read(file, id));
                     if (!Files.isRegularFile(directory.resolve(id + ".seen"), LinkOption.NOFOLLOW_LINKS)) unread.add(id);
@@ -188,7 +285,7 @@ public final class ReportService {
                     LOG.log(System.Logger.Level.WARNING, "Could not read Echo report " + file, failure);
                 }
             }
-            publishCollection();
+            publishCollection(List.of());
         } catch (NoSuchFileException ignored) {
             // The collection directory is created with the first report.
         } catch (IOException failure) {

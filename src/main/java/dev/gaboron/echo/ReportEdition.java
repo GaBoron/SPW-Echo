@@ -42,8 +42,23 @@ record ReportEdition(String id, LocalDate start, LocalDate end, LocalDateTime re
     }
 
     long releaseMillis(ZoneId zone) {
+        return Math.max(release.atZone(zone).toInstant().toEpochMilli(), settlementMillis(zone));
+    }
+
+    long settlementMillis(ZoneId zone) {
         // One bounded position sample may arrive across the boundary before the recording is sealed.
-        long settled = end.atStartOfDay(zone).toInstant().toEpochMilli() + PlaybackRecorder.MAX_SAMPLE_GAP;
-        return Math.max(release.atZone(zone).toInstant().toEpochMilli(), settled);
+        return end.atStartOfDay(zone).toInstant().toEpochMilli() + PlaybackRecorder.MAX_SAMPLE_GAP;
+    }
+
+    boolean yearly() {
+        return id.length() == 4;
+    }
+
+    int requiredHours() {
+        return yearly() ? 12 : 1;
+    }
+
+    long requiredListeningMillis() {
+        return Duration.ofHours(requiredHours()).toMillis();
     }
 }

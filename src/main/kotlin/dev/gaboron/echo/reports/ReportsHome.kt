@@ -2,6 +2,8 @@
 
 package dev.gaboron.echo.reports
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.keyframes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,14 +37,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -60,7 +68,8 @@ internal data class ReportCover(
     val id: String,
     val title: String,
     val content: ReportPage,
-    val pages: List<ReportPage> = listOf(content)
+    val pages: List<ReportPage> = listOf(content),
+    val lockMessage: String? = null
 )
 
 internal const val REPORT_CARD_RATIO = 9f / 16f
@@ -92,13 +101,22 @@ internal fun ReportsHome(
     LaunchedEffect(visible, unread, service) {
         if (visible) service.acknowledge(unread)
     }
+    val trackingProgress = visible && collection.locked().any { !it.attained() }
+    LaunchedEffect(trackingProgress, service) {
+        while (trackingProgress && isActive) {
+            service.refreshProgress()
+            delay(15_000)
+        }
+    }
     var opened by remember { mutableStateOf<OpenedReport?>(null) }
     LaunchedEffect(visible) {
         if (!visible) opened = null
     }
-    val (yearlyCovers, monthlyCovers) = remember(collection.reports()) {
+    val (yearlyCovers, monthlyCovers) = remember(collection.reports(), collection.locked()) {
         val (yearly, monthly) = collection.reports().partition { it.yearly() }
-        yearly.map(::reportCard) to monthly.map(::reportCard)
+        val (lockedYears, lockedMonths) = collection.locked().partition { it.yearly() }
+        (lockedYears.mapNotNull(::lockedCard) + yearly.map(::reportCard)) to
+            (lockedMonths.mapNotNull(::lockedCard) + monthly.map(::reportCard))
     }
     ReportsOverview(
         status, monthlyCovers, yearlyCovers, Modifier.padding(padding),
@@ -113,6 +131,15 @@ internal fun ReportsHome(
 }
 
 private class OpenedReport(val card: ReportCover, val origin: () -> Rect)
+
+private fun lockedCard(edition: ReportService.LockedEdition): ReportCover? {
+    val design = BundledReportDesigns.find(edition.id()) ?: return null
+    val start = edition.start()
+    val period = if (edition.yearly()) "${start.year}年" else "${start.year}年${start.monthValue}月"
+    val release = if (edition.yearly()) "次年解锁" else "次月解锁"
+    val message = if (edition.attained()) release else "${period}听歌时长达${edition.requiredHours()}小时\n$release"
+    return ReportCover(edition.id(), period, design.cover, lockMessage = message)
+}
 
 private fun reportCard(report: ListeningReport): ReportCover {
     val title = reportTitle(report)
@@ -235,17 +262,55 @@ private fun ShelfCard(
 ) {
     val shape = SaltTheme.shapes.large
     var bounds by remember { mutableStateOf(Rect.Zero) }
+    val turn = remember { Animatable(0f) }
+    var warning by remember { mutableIntStateOf(0) }
+    val lockMessage = report.lockMessage
+    LaunchedEffect(warning) {
+        if (warning == 0) return@LaunchedEffect
+        turn.animateTo(0f, animationSpec = keyframes {
+            durationMillis = 400
+            -4f at 55
+            3.5f at 135
+            -2.5f at 220
+            1.3f at 300
+        })
+    }
     Box(
         modifier.aspectRatio(REPORT_CARD_RATIO)
             .onGloballyPositioned { bounds = it.boundsInWindow(clipBounds = false) }
             .alpha(if (opened) 0f else 1f)
+            .graphicsLayer { rotationZ = if (lockMessage == null) 0f else turn.value }
             .clip(shape).background(SaltTheme.colors.popup)
-            .border(1.dp, SaltTheme.colors.stroke, shape).semantics { contentDescription = report.title }
+            .border(1.dp, SaltTheme.colors.stroke, shape)
+            .semantics {
+                contentDescription = report.title
+                if (lockMessage != null) stateDescription = lockMessage
+            }
             .clickable(role = Role.Button, enabled = !opened) {
-                if (!bounds.isEmpty) onOpen(report) { bounds }
-            },
-        content = report.content
-    )
+                if (lockMessage != null) warning++
+                else if (!bounds.isEmpty) onOpen(report) { bounds }
+            }
+    ) {
+        report.content(this)
+        if (lockMessage != null) {
+            BoxWithConstraints(
+                Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.58f)).clearAndSetSemantics {},
+                contentAlignment = Alignment.Center
+            ) {
+                val fontSize = with(LocalDensity.current) { (maxWidth * 0.064f).toSp() }.coerceIn(9.sp, 16.sp)
+                Text(
+                    lockMessage,
+                    Modifier.padding(horizontal = 6.dp),
+                    color = Color.White,
+                    style = SaltTheme.textStyles.main,
+                    fontSize = fontSize,
+                    lineHeight = fontSize * 1.4f,
+                    textAlign = TextAlign.Center,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
 }
 
 @Composable

@@ -100,6 +100,10 @@ final class ReportStatistics {
         return Instant.ofEpochMilli(utc).atZone(zone).toLocalDate();
     }
 
+    boolean reachedMinimum() {
+        return listening >= edition.requiredListeningMillis();
+    }
+
     ListeningReport finish(Instant generatedAt, int damage) {
         if (!hasPlayback && playerActivity == 0 && playsStarted == 0) return null;
         return new ListeningReport(edition.id(), edition.start(), edition.end(), zone, generatedAt,

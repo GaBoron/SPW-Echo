@@ -65,7 +65,10 @@ public class ReportWorkflowTest {
 
     @Test public void overdueReportsAreCollectedOnceAndReadReceiptsSurviveRestart() throws Exception {
         var store = store();
-        store.append(List.of(interval(1, -1_000, 1_000, "2000,2000,0", 2_000)));
+        long twelveHours = Duration.ofHours(12).toMillis();
+        store.append(List.of(
+                listening(1, -twelveHours, -1_000),
+                interval(2, -1_000, 1_000, "2000,2000,0", 2_000)));
         var editions = catalog("2026-12\n2026\n2027-01\n");
         var clock = Clock.fixed(NEW_YEAR.plusSeconds(15), ZONE);
         long now = clock.millis();
@@ -77,7 +80,7 @@ public class ReportWorkflowTest {
             assertTrue(first.collection().reports().isEmpty());
             first.prepare(store, now);
             await(() -> first.collection().unread().equals(Set.of("2026", "2026-12")));
-            assertEquals(List.of(1_000L, 1_000L),
+            assertEquals(List.of(twelveHours, twelveHours),
                     first.collection().reports().stream().map(ListeningReport::listeningMs).toList());
             first.acknowledge(Set.of("2026-12"));
             await(() -> first.collection().unread().equals(Set.of("2026")));
@@ -105,7 +108,7 @@ public class ReportWorkflowTest {
             reports.start(ZONE, () -> editions);
             await(() -> reports.due(clock.millis()));
             reports.prepare(store, clock.millis());
-            await(() -> reports.due(clock.millis() + Duration.ofHours(6).toMillis()));
+            await(() -> Files.exists(store.root.resolve("reports/2026-11.missed")));
             assertFalse(reports.due(clock.millis()));
             assertTrue(reports.collection().reports().isEmpty());
             assertTrue(reports.collection().unread().isEmpty());
@@ -119,6 +122,63 @@ public class ReportWorkflowTest {
         var events = new ArrayList<EchoEvent>();
         WeekStore.read(committed.getFirst(), events::add, damage -> fail(damage.toString()));
         assertEquals(List.of("fixture:1"), events.stream().map(EchoEvent::id).toList());
+    }
+
+    @Test public void lockedCoversReflectListeningAndReplaceMissedEditionsAtRollover() throws Exception {
+        var store = store();
+        var editions = catalog("2026-12\t2027-01-02T00:00\n2026\n2027-01\n2027\n");
+        long hour = Duration.ofHours(1).toMillis();
+        var clock = Clock.fixed(NEW_YEAR.minusSeconds(1), ZONE);
+        var reports = new ReportService(store.root, clock);
+        try {
+            reports.start(ZONE, () -> editions);
+            await(() -> reports.collection().locked().size() == 2);
+            assertEquals(List.of("2026-12", "2026"), lockedIds(reports));
+            assertTrue(reports.collection().locked().stream().noneMatch(ReportService.LockedEdition::attained));
+            assertTrue(reports.collection().unread().isEmpty());
+
+            store.append(List.of(listening(1, -hour - 1_000, -1_000)));
+            reports.refreshProgress();
+            assertTrue(reports.due(clock.millis()));
+            reports.prepare(store, clock.millis());
+            await(() -> reports.collection().locked().getFirst().attained());
+            assertFalse(reports.collection().locked().getLast().attained());
+            assertTrue(reports.collection().reports().isEmpty());
+
+            long settled = NEW_YEAR.toEpochMilli() + PlaybackRecorder.MAX_SAMPLE_GAP;
+            assertTrue(reports.due(settled));
+            reports.prepare(store, settled);
+            await(() -> lockedIds(reports).equals(List.of("2027-01", "2027", "2026-12")));
+            assertTrue(reports.collection().locked().getLast().attained());
+            assertTrue(Files.isRegularFile(store.root.resolve("reports/2026.missed")));
+            assertTrue(reports.collection().unread().isEmpty());
+
+            long release = NEW_YEAR.plus(Duration.ofDays(1)).toEpochMilli();
+            await(() -> reports.due(release));
+            reports.prepare(store, release);
+            await(() -> reports.collection().unread().equals(Set.of("2026-12")));
+            assertEquals(List.of("2027-01", "2027"), lockedIds(reports));
+            assertEquals(hour, reports.collection().reports().getFirst().listeningMs());
+        } finally {
+            reports.close();
+        }
+
+        store.append(List.of(listening(2, -Duration.ofHours(14).toMillis(), -hour - 1_000)));
+        var later = Clock.fixed(NEW_YEAR.plus(Duration.ofDays(2)), ZONE);
+        var restarted = new ReportService(store.root, later);
+        try {
+            restarted.start(ZONE, () -> editions);
+            await(() -> lockedIds(restarted).equals(List.of("2027-01", "2027")));
+            assertFalse(restarted.due(later.millis()));
+            assertEquals(List.of("2026-12"), restarted.collection().reports().stream().map(ListeningReport::id).toList());
+            assertFalse(Files.exists(store.root.resolve("reports/2026.report")));
+        } finally {
+            restarted.close();
+        }
+    }
+
+    private static List<String> lockedIds(ReportService reports) {
+        return reports.collection().locked().stream().map(ReportService.LockedEdition::id).toList();
     }
 
     private static List<ReportEdition> catalog(String value) throws IOException {
@@ -140,6 +200,11 @@ public class ReportWorkflowTest {
     private static EchoEvent interval(long sequence, long from, long to, String trajectory, long elapsed) {
         return new EchoEvent(moment(to), "fixture", sequence, "play.interval", "echo", "play", "spw:track",
                 null, Map.of("elapsedMs", Long.toString(elapsed), "sampleDeltasMs", trajectory), moment(from).utc(), null);
+    }
+
+    private static EchoEvent listening(long sequence, long from, long to) {
+        return new EchoEvent(moment(to), "fixture", sequence, "play.interval", "echo", "play", "spw:track",
+                null, Map.of("elapsedMs", Long.toString(to - from)), moment(from).utc(), null);
     }
 
     private static void await(BooleanSupplier condition) throws InterruptedException {
