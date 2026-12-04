@@ -14,7 +14,11 @@ final class EchoRuntime {
     private static final System.Logger LOG = System.getLogger(EchoRuntime.class.getName());
     private static final long LIBRARY_PERIOD_MS = TimeUnit.HOURS.toMillis(6);
     private final ArrayBlockingQueue<Input> inputs = new ArrayBlockingQueue<>(2048);
+    private final ArrayBlockingQueue<ExtraInput> extraInputs = new ArrayBlockingQueue<>(256);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor(r -> daemon(r, "echo-snapshot"));
+    private final ExecutorService telemetry = Executors.newSingleThreadExecutor(r -> daemon(r, "echo-telemetry"));
+    private final ExecutorService audio = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(1), r -> daemon(r, "echo-audio-tags"), new ThreadPoolExecutor.DiscardOldestPolicy());
     private final Thread worker;
     private final Path root;
     private final Map<String, String> environment;
@@ -27,11 +31,16 @@ final class EchoRuntime {
     private boolean accepting;
     private long generation;
     private long dropped;
+    private long droppedExtra;
+    private long supplementalEpoch;
     private long stateRevision;
     private long trackRevision;
     private long refreshedTrack;
     private boolean trackRefreshInFlight;
     private boolean libraryInFlight;
+    private boolean libraryObservationsInFlight;
+    private boolean telemetryInFlight;
+    private boolean libraryChanged;
     private final Set<String> artworkRequested = new HashSet<>();
     private Map<String, Track> libraryBaseline;
     private String librarySnapshot;
@@ -42,6 +51,11 @@ final class EchoRuntime {
         Track current();
         CompletionStage<List<Track>> library();
         CompletionStage<String> artwork(String id);
+        default HostObservation.Sample observation() { return null; }
+        default HostObservation audio(String resource) { return null; }
+        default CompletionStage<List<HostObservation>> libraryObservations() {
+            return CompletableFuture.completedFuture(List.of());
+        }
     }
 
     EchoRuntime(Path root, Map<String, String> environment, Host host) {
@@ -71,6 +85,28 @@ final class EchoRuntime {
         if (closing || !accepting) return;
         if (!inputs.offer(new Input(Moment.now(), action))) dropped++;
         java.util.concurrent.locks.LockSupport.unpark(worker);
+    }
+
+    synchronized boolean collecting() {
+        return accepting && !closing;
+    }
+
+    synchronized long supplementalEpoch() {
+        return supplementalEpoch;
+    }
+
+    void observe(HostObservation fact) {
+        if (fact != null) offerExtra((journal, time) -> journal.record(time, fact));
+    }
+
+    private synchronized void offerExtra(BiConsumer<ObservationJournal, Moment> action) {
+        if (!collecting()) return;
+        if (!extraInputs.offer(new ExtraInput(Moment.now(), action))) droppedExtra++;
+        java.util.concurrent.locks.LockSupport.unpark(worker);
+    }
+
+    synchronized void libraryChanged() {
+        if (collecting()) libraryChanged = true;
     }
 
     synchronized void onPlaying(boolean playing) {
@@ -107,6 +143,8 @@ final class EchoRuntime {
         }
         java.util.concurrent.locks.LockSupport.unpark(worker);
         snapshots.shutdownNow();
+        telemetry.shutdownNow();
+        audio.shutdownNow();
         return done;
     }
 
@@ -134,6 +172,8 @@ final class EchoRuntime {
                 accepting = false;
             }
             snapshots.shutdownNow();
+            telemetry.shutdownNow();
+            audio.shutdownNow();
         }
     }
 
@@ -149,27 +189,32 @@ final class EchoRuntime {
                 }
             }
         });
+        var journal = new ObservationJournal(recorder, store);
         var recovery = Recovery.inspect(store);
         boolean enabled = !paused();
         Moment started;
         synchronized (this) {
             accepting = enabled && !closing;
             started = inputs.isEmpty() ? Moment.now() : inputs.peek().time;
-            if (!enabled) inputs.clear();
+            if (!enabled) {
+                inputs.clear();
+                extraInputs.clear();
+            }
         }
         recorder.open(started, enabled, environment);
         recovery.record(recorder, started);
         recorder.notice(started, "capture.capabilities", "echo", null, Map.of(
-                "supportRevision", "2", "playback", "state_seek_position_trajectory_activity",
+                "supportRevision", "3", "playback", "state_seek_position_trajectory_activity",
                 "library", "requires_library_read", "lyrics", "timeline_features",
-                "unavailable", "playback_actions,source_context,queue,playlists,search,audio_settings,window_events"));
+                "supplement", "capability_signals_and_separate_queue"));
         flush(store, pending);
         status = enabled ? CaptureStatus.RECORDING : CaptureStatus.PAUSED;
         if (enabled && !closing) initializePlayback();
         long checkAt = started.nanos();
         long flushAt = started.nanos();
         long libraryAt = started.nanos();
-        while (!closing || !inputs.isEmpty()) {
+        long telemetryAt = started.nanos();
+        while (!closing || !inputs.isEmpty() || !extraInputs.isEmpty()) {
             Input input;
             long lost;
             Moment now;
@@ -182,6 +227,8 @@ final class EchoRuntime {
                     generation++;
                     trackRefreshInFlight = false;
                     libraryInFlight = false;
+                    libraryObservationsInFlight = false;
+                    telemetryInFlight = false;
                     libraryAt = System.nanoTime();
                 }
                 input = inputs.poll();
@@ -197,6 +244,7 @@ final class EchoRuntime {
             } else {
                 recorder.tick(now);
             }
+            if (input == null || inputs.size() < 32) drainExtra(journal, recorder, now);
             if (!closing && reports.due(now.utc())) {
                 recorder.checkpointForReport(now);
                 flush(store, pending);
@@ -212,12 +260,18 @@ final class EchoRuntime {
                         accepting = requested && !closing;
                         lost = inputs.size();
                         inputs.clear();
+                        extraInputs.clear();
+                        droppedExtra = 0;
                         generation++;
+                        supplementalEpoch++;
                         trackRefreshInFlight = false;
                         libraryInFlight = false;
+                        libraryObservationsInFlight = false;
+                        telemetryInFlight = false;
                     }
                     if (lost > 0) recorder.loss(now, lost);
                     recorder.coverage(now, requested);
+                    journal.reset();
                     enabled = requested;
                     status = enabled ? CaptureStatus.RECORDING : CaptureStatus.PAUSED;
                     if (enabled) {
@@ -225,12 +279,19 @@ final class EchoRuntime {
                         libraryBaseline = null;
                         librarySnapshot = null;
                         libraryAt = clock;
+                        telemetryAt = clock;
                     }
                 }
             }
             if (enabled && !closing) {
                 refreshTrack();
+                if (clock - telemetryAt >= 0) {
+                    refreshTelemetry();
+                    telemetryAt = clock + TimeUnit.SECONDS.toNanos(2);
+                }
                 if (clock - libraryAt >= 0 && requestLibrary()) {
+                    libraryAt = clock + TimeUnit.MILLISECONDS.toNanos(LIBRARY_PERIOD_MS);
+                } else if (recentLibraryChange(clock, libraryAt) && requestLibrary()) {
                     libraryAt = clock + TimeUnit.MILLISECONDS.toNanos(LIBRARY_PERIOD_MS);
                 }
             }
@@ -242,13 +303,69 @@ final class EchoRuntime {
                 flush(store, pending);
                 flushAt = clock;
             }
-            if (input == null && !closing) {
+            if (input == null && !closing && extraInputs.isEmpty()) {
                 // Sleep briefly without holding the producer lock or advancing the observation clock.
                 java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.SECONDS.toNanos(1));
             }
         }
         recorder.close(Moment.now());
         flush(store, pending);
+    }
+
+    private synchronized boolean recentLibraryChange(long now, long libraryAt) {
+        return libraryChanged && now - (libraryAt - TimeUnit.MILLISECONDS.toNanos(LIBRARY_PERIOD_MS))
+                >= TimeUnit.MINUTES.toNanos(2);
+    }
+
+    private void drainExtra(ObservationJournal journal, PlaybackRecorder recorder, Moment now) {
+        long lost;
+        synchronized (this) {
+            lost = droppedExtra;
+            droppedExtra = 0;
+            if (lost > 0) {
+                lost += extraInputs.size();
+                extraInputs.clear();
+                supplementalEpoch++;
+                libraryChanged = true;
+            }
+        }
+        if (lost > 0) {
+            journal.reset();
+            recorder.notice(now, "coverage.supplement_gap", "echo", null, Map.of("dropped", Long.toString(lost)));
+        }
+        for (int index = 0; index < 12; index++) {
+            var item = extraInputs.poll();
+            if (item == null) break;
+            try {
+                item.action.accept(journal, item.time);
+            } catch (UncheckedIOException storageFailure) {
+                throw storageFailure;
+            } catch (RuntimeException | LinkageError invalidObservation) {
+                journal.reset();
+                recorder.notice(now, "capture.unavailable", "echo.supplement", null,
+                        Map.of("capability", "supplement_writer", "reason", invalidObservation.getClass().getSimpleName()));
+            }
+        }
+    }
+
+    private synchronized void refreshTelemetry() {
+        if (closing || telemetryInFlight) return;
+        long epoch = generation;
+        telemetryInFlight = true;
+        telemetry.execute(() -> {
+            try {
+                var sample = host.observation();
+                synchronized (this) {
+                    if (epoch == generation && sample != null) offerExtra((journal, time) -> journal.sample(time, sample));
+                }
+            } catch (RuntimeException | LinkageError failure) {
+                supplementalFailure(epoch, "host_snapshot", failure);
+            } finally {
+                synchronized (this) {
+                    if (epoch == generation) telemetryInFlight = false;
+                }
+            }
+        });
     }
 
     private boolean paused() throws IOException {
@@ -291,6 +408,7 @@ final class EchoRuntime {
                 synchronized (this) {
                     if (epoch == generation && revision == trackRevision) {
                         offer((sink, time) -> sink.track(time, item, "spw.snapshot"));
+                        if (item != null && item.resource() != null) requestAudio(epoch, item.resource());
                         if (item != null && !item.id().isEmpty() && artworkRequested.add(item.id())) {
                             requestArtwork(epoch, item);
                         }
@@ -304,6 +422,25 @@ final class EchoRuntime {
                 }
             }
         });
+    }
+
+    private void requestAudio(long epoch, String resource) {
+        audio.execute(() -> {
+            try {
+                var evidence = host.audio(resource);
+                synchronized (this) {
+                    if (epoch == generation) observe(evidence);
+                }
+            } catch (RuntimeException | LinkageError failure) {
+                supplementalFailure(epoch, "audio_tags", failure);
+            }
+        });
+    }
+
+    private synchronized void supplementalFailure(long epoch, String capability, Throwable failure) {
+        if (epoch != generation) return;
+        observe(HostObservation.snapshot("capture.unavailable", "echo.supplement", null,
+                Map.of("capability", capability, "reason", failure.getClass().getSimpleName())));
     }
 
     private void requestArtwork(long epoch, Track item) {
@@ -333,6 +470,7 @@ final class EchoRuntime {
         if (closing || libraryInFlight) return false;
         long epoch = generation;
         libraryInFlight = true;
+        libraryChanged = false;
         snapshots.execute(() -> {
             try {
                 host.library().whenComplete((items, failure) -> {
@@ -341,6 +479,7 @@ final class EchoRuntime {
                         libraryInFlight = false;
                         if (failure == null) {
                             offer((recorder, time) -> library(recorder, time, items));
+                            requestLibraryObservations(epoch);
                         } else {
                             unavailable(epoch, "library", failure);
                         }
@@ -354,6 +493,27 @@ final class EchoRuntime {
             }
         });
         return true;
+    }
+
+    private synchronized void requestLibraryObservations(long epoch) {
+        if (closing || libraryObservationsInFlight) return;
+        libraryObservationsInFlight = true;
+        try {
+            host.libraryObservations().whenComplete((facts, failure) -> {
+                synchronized (this) {
+                    if (epoch != generation) return;
+                    libraryObservationsInFlight = false;
+                    if (failure != null) {
+                        supplementalFailure(epoch, "playlist_snapshot", failure);
+                    } else if (!facts.isEmpty()) {
+                        offerExtra((journal, time) -> facts.forEach(fact -> journal.record(time, fact)));
+                    }
+                }
+            });
+        } catch (RuntimeException | LinkageError failure) {
+            libraryObservationsInFlight = false;
+            supplementalFailure(epoch, "playlist_snapshot", failure);
+        }
     }
 
     private synchronized void unavailable(long epoch, String capability, Throwable failure) {
@@ -375,6 +535,25 @@ final class EchoRuntime {
             if (!track.equals(before)) recorder.snapshot(time, track, "spw.library");
             if (before == null) {
                 recorder.libraryMembership(time, key, libraryBaseline == null ? "library.present" : "library.observed_added", batch);
+            } else if (!track.equals(before)) {
+                var names = new TreeSet<>(before.fields().keySet());
+                names.addAll(track.fields().keySet());
+                names.removeIf(name -> Objects.equals(before.fields().get(name), track.fields().get(name)));
+                // A missing enrichment result only changes coverage, not the underlying metadata.
+                if (before.fields().containsKey("audioFieldsSource") != track.fields().containsKey("audioFieldsSource")) {
+                    names.removeIf(name -> !before.fields().containsKey(name) || !track.fields().containsKey(name));
+                }
+                if (!Objects.equals(before.location(), track.location())) names.add("locationFingerprint");
+                if (!names.isEmpty()) {
+                    recorder.rawObservation(time, HostObservation.action("library.track_changed", "spw.library", key, batch,
+                            Map.of("fields", String.join(",", names))));
+                }
+                String oldFavorite = before.fields().get("favorite");
+                String favorite = track.fields().get("favorite");
+                if (oldFavorite != null && favorite != null && !favorite.equals(oldFavorite)) {
+                    recorder.rawObservation(time, HostObservation.action("library.favorite_changed", "spw.library", key,
+                            batch, Map.of("previous", oldFavorite, "value", favorite)));
+                }
             }
         });
         if (libraryBaseline != null) {
@@ -402,4 +581,5 @@ final class EchoRuntime {
     }
 
     private record Input(Moment time, BiConsumer<PlaybackRecorder, Moment> action) {}
+    private record ExtraInput(Moment time, BiConsumer<ObservationJournal, Moment> action) {}
 }

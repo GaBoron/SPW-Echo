@@ -170,6 +170,11 @@ final class PlaybackRecorder {
         emitFor(time, "track.embedded_artwork", "spw.library", null, item.resource(), null, data, null);
     }
 
+    void rawObservation(Moment time, HostObservation observation) {
+        emitFor(time, observation.type(), observation.source(), null, observation.resource(), observation.related(),
+                observation.fields(), null);
+    }
+
     void track(Moment time, Track track, String source) {
         String old = resource();
         String next = track == null ? null : track.resource();

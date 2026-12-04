@@ -2,7 +2,7 @@
 
 Echo 是 SPW 1.20.0 的本地听歌记录插件，提供报告收藏首页、采集、周文件和命令行查询。Echo 独立运行，曲库、当前歌曲详情与内嵌封面指纹需要 SPW 授予音乐库读取权限。
 
-[采集能力与存储格式](docs/backend.md) · [收藏报告发行](docs/report-editions.md) · [隐私说明](PRIVACY.md)
+[采集与兼容性](docs/backend.md) · [.echo 文件格式](docs/echo-format.md) · [事件定义](docs/echo-events.md) · [收藏报告发行](docs/report-editions.md) · [隐私说明](PRIVACY.md)
 
 ## 构建与安装
 

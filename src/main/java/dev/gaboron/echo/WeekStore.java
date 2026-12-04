@@ -29,21 +29,17 @@ final class WeekStore {
     private static final int MAX_TEXT = 1024 * 1024;
     private static final String SUFFIX = ".echo";
     // The preset dictionary is part of format 1. Each append batch can decompress without earlier files.
-    private static final byte[] DICTIONARY = ("""
-            capture.enabled capture.paused capture.heartbeat capture.capabilities capture.unavailable capture.interrupted
-            storage.initialized storage.import storage.damage library.begin library.complete library.present
-            library.observed_added library.observed_removed track.snapshot track.embedded_artwork lyrics.timeline
-            lyrics.media_observed lyrics.native_fallback_requested session.open session.close identity.link identity.revoke
-            arts albumArtistsRaw artistsRaw title album genreRaw durationMs discTrackNumber previousFavorite favorite
-            locationFingerprint readable embeddedSha256 true false year spw.library spw.snapshot spw.lyrics_callback
-            clock.zone clock.discontinuity coverage.gap player.media player.state player.is_playing player.seek
-            player.position_discontinuity play.open play.close fromMs toMs previousObservedMs targetMs lastObservedMs
-            echo.maintenance echo.identity_pending spw.callback spw: local: reason reason precision source method value
-            state_Ready state_Idle state_Ended state_Buffering media_changed collector_closed position_discontinuity
-            is_playing_false observation_gap clock_or_observation_gap seek checkpoint bounded_by_position_samples
-            play.interval fromPositionMs toPositionMs fromMonotonicNs elapsedMs
-            storage.commit_anchor lastSuccessfulForceUtc previousForceUtc Asia/Shanghai
-            """).replace(" ", "\0").replace("\n", "\0").getBytes(StandardCharsets.UTF_8);
+    private static final byte[] DICTIONARY = dictionary();
+
+    private static byte[] dictionary() {
+        try (var input = WeekStore.class.getResourceAsStream("echo-v1-dictionary.txt")) {
+            if (input == null) throw new IOException("Missing Echo format 1 dictionary");
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n")
+                    .replace(" ", "\0").replace("\n", "\0").getBytes(StandardCharsets.UTF_8);
+        } catch (IOException missing) {
+            throw new UncheckedIOException(missing);
+        }
+    }
 
     final Path root;
     final ZoneId calendarZone;

@@ -268,11 +268,15 @@ public class EchoBackendTest {
             @Override public CompletionStage<String> artwork(String id) {
                 return CompletableFuture.completedFuture("fixture-artwork");
             }
+            @Override public HostObservation.Sample observation() {
+                throw new IllegalStateException("synthetic-private-diagnostic");
+            }
         });
         runtime.start();
         try {
             assertTrue(probe.await(5, TimeUnit.SECONDS));
             await(() -> contains(store, "library.complete"));
+            await(() -> contains(store, "capture.unavailable"));
             assertEquals(CaptureStatus.RECORDING, runtime.status());
             Files.writeString(store.root.resolve("capture-paused"), "1");
             await(() -> contains(store, "capture.paused"));
@@ -287,6 +291,9 @@ public class EchoBackendTest {
                 || event.type().equals("player.seek")));
         assertTrue(events.stream().anyMatch(event -> event.type().equals("session.close")));
         assertTrue(events.stream().anyMatch(event -> event.type().equals("track.embedded_artwork")));
+        assertTrue(events.stream().anyMatch(event -> event.type().equals("capture.unavailable")
+                && "host_snapshot".equals(event.data().get("capability"))));
+        assertTrue(events.stream().noneMatch(event -> event.data().containsValue("synthetic-private-diagnostic")));
         assertEquals(CaptureStatus.STOPPED, runtime.status());
     }
 

@@ -100,7 +100,7 @@ final class EchoHistory {
     }
 
     private static boolean isResource(String id) {
-        return id.matches("(spw|local):.+");
+        return id.matches("(spw|spw-digest|local):.+");
     }
 
     private String appendMaintenance(String type, String resource, String related, Map<String, String> data) throws IOException {

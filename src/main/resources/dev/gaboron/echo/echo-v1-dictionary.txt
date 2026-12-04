@@ -1,0 +1,13 @@
+capture.enabled capture.paused capture.heartbeat capture.capabilities capture.unavailable capture.interrupted
+storage.initialized storage.import storage.damage library.begin library.complete library.present
+library.observed_added library.observed_removed track.snapshot track.embedded_artwork lyrics.timeline
+lyrics.media_observed lyrics.native_fallback_requested session.open session.close identity.link identity.revoke
+arts albumArtistsRaw artistsRaw title album genreRaw durationMs discTrackNumber previousFavorite favorite
+locationFingerprint readable embeddedSha256 true false year spw.library spw.snapshot spw.lyrics_callback
+clock.zone clock.discontinuity coverage.gap player.media player.state player.is_playing player.seek
+player.position_discontinuity play.open play.close fromMs toMs previousObservedMs targetMs lastObservedMs
+echo.maintenance echo.identity_pending spw.callback spw: local: reason reason precision source method value
+state_Ready state_Idle state_Ended state_Buffering media_changed collector_closed position_discontinuity
+is_playing_false observation_gap clock_or_observation_gap seek checkpoint bounded_by_position_samples
+play.interval fromPositionMs toPositionMs fromMonotonicNs elapsedMs
+storage.commit_anchor lastSuccessfulForceUtc previousForceUtc Asia/Shanghai

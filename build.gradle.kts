@@ -47,7 +47,10 @@ spmod {
 tasks.named<Zip>("plugin") {
     archiveFileName.set("spw-echo-${project.version}.spmod")
     from("PRIVACY.md", "README.md")
-    into("docs") { from("docs/backend.md", "docs/report-editions.md") }
+    into("docs") {
+        from("docs/backend.md", "docs/report-editions.md", "docs/echo-format.md", "docs/echo-events.md")
+        from("tools/read_echo.py", "src/main/resources/dev/gaboron/echo/echo-v1-dictionary.txt")
+    }
 }
 
 tasks.register<Jar>("cliJar") {
@@ -55,6 +58,7 @@ tasks.register<Jar>("cliJar") {
     description = "Build the standalone Echo history CLI"
     archiveBaseName.set("spw-echo-cli")
     from(sourceSets.main.get().output)
-    exclude("**/EchoPlugin*.class", "**/EchoExtension.class", "**/sidebar/**", "**/reports/**", "META-INF/extensions.idx")
+    exclude("**/EchoPlugin*.class", "**/EchoExtension.class", "**/Native*Capture*.class",
+        "**/sidebar/**", "**/reports/**", "META-INF/extensions.idx")
     manifest.attributes["Main-Class"] = "dev.gaboron.echo.EchoCli"
 }

@@ -15,6 +15,8 @@ public final class EchoPlugin extends SpwPlugin {
     private EchoRuntime runtime;
     private Thread shutdownHook;
     private EchoSidebar sidebar;
+    private volatile NativePlaybackCapture nativePlayback;
+    private volatile NativeLibraryCapture nativeLibrary;
 
     public EchoPlugin(PluginContext context) {
         super(context);
@@ -25,6 +27,7 @@ public final class EchoPlugin extends SpwPlugin {
         synchronized (EchoPlugin.class) {
             var context = getPluginContext();
             var dataDirectory = EchoPaths.defaultDirectory();
+            var audioTags = new AudioFileFacts(WorkshopApi.class.getClassLoader());
             runtime = new EchoRuntime(dataDirectory, Map.of(
                     "spwVersion", context.getSpwVersion(), "echoVersion", context.getPluginVersion(),
                     "channel", context.getSpwChannel().name(), "os", System.getProperty("os.name"),
@@ -40,7 +43,26 @@ public final class EchoPlugin extends SpwPlugin {
 
                 @Override public CompletionStage<List<Track>> library() {
                     return WorkshopApi.library().getAllTracks().thenApplyAsync(
-                            items -> items.stream().map(item -> track(item, false)).toList());
+                            items -> items.stream().map(item -> track(item, false)).toList()).thenCompose(items -> {
+                                var nativeView = nativeLibrary;
+                                return nativeView == null ? CompletableFuture.completedFuture(items) : nativeView.enrich(items);
+                            });
+                }
+
+                @Override public CompletionStage<List<HostObservation>> libraryObservations() {
+                    var nativeView = nativeLibrary;
+                    return nativeView == null ? CompletableFuture.completedFuture(List.of()) : nativeView.playlistFacts();
+                }
+
+                @Override public HostObservation.Sample observation() {
+                    var capture = nativePlayback;
+                    return capture == null ? null : capture.sample();
+                }
+
+                @Override public HostObservation audio(String resource) {
+                    var item = WorkshopApi.playback().getCurrentMediaItem();
+                    if (item == null || !resource.equals(track(item, true).resource())) return null;
+                    return audioTags.read(resource, item.getPath());
                 }
 
                 @Override public CompletionStage<String> artwork(String id) {
@@ -48,6 +70,8 @@ public final class EchoPlugin extends SpwPlugin {
                             bytes -> bytes == null ? null : Track.fingerprint(bytes));
                 }
             });
+            nativePlayback = new NativePlaybackCapture(context.getSpwVersion(), runtime);
+            nativeLibrary = new NativeLibraryCapture(context.getSpwVersion(), runtime, nativePlayback);
             var next = runtime;
             previousStop.handle((ignored, error) -> {
                 synchronized (EchoPlugin.class) {
@@ -81,6 +105,10 @@ public final class EchoPlugin extends SpwPlugin {
                 sidebar = null;
             }
             if (active == runtime) active = null;
+            if (nativePlayback != null) nativePlayback.close();
+            if (nativeLibrary != null) nativeLibrary.close();
+            nativePlayback = null;
+            nativeLibrary = null;
             previousStop = CompletableFuture.allOf(previousStop.handle((ignored, error) -> null), runtime.stop());
             runtime = null;
             // Keep the hook registered until the asynchronous close has finished.
@@ -113,7 +141,9 @@ public final class EchoPlugin extends SpwPlugin {
     }
 
     private static void put(Map<String, String> fields, String key, String value) {
-        if (!value.isEmpty()) fields.put(key, value);
+        if (!value.isEmpty() && !value.matches("(?s)([A-Za-z]:[\\\\/]|\\\\\\\\|file:).*")) {
+            fields.put(key, value.substring(0, Math.min(value.length(), 4096)));
+        }
     }
 
 }
