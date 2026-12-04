@@ -26,19 +26,39 @@ import com.moriafly.salt.ui.Icon
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.hook.HookHandle
+import dev.gaboron.echo.CaptureStatus
+import dev.gaboron.echo.reports.ReportsHome
 import org.jetbrains.compose.resources.decodeToSvgPainter
 import java.lang.reflect.Method
 import java.nio.file.Path
+import java.util.function.Supplier
 
 class EchoSidebar private constructor(
     private val host: SidebarBindings,
-    private val privacy: PrivacyNotice
+    private val privacy: PrivacyNotice,
+    private val captureStatus: Supplier<CaptureStatus>
 ) : AutoCloseable {
-    private val registrations = ArrayList<HookHandle>(2)
+    private val registrations = ArrayList<HookHandle>(3)
     private var opening by mutableStateOf<Opening?>(null)
     @Volatile private var closed = false
 
     private fun register() {
+        val reports = host.reports
+        registrations += WorkshopApi.hookRegistrar.replaceComposable(
+            className = reports.configView.declaringClass.name,
+            methodName = reports.configView.name,
+            inClass = reports.configCaller.name,
+            parameterTypes = reports.configView.parameterTypes.take(2).map { it.name }
+        ) { call ->
+            val route = call.arguments.first()
+            if (!closed && reports.owns(route)) {
+                reports.Screen { padding ->
+                    ReportsHome(captureStatus, padding)
+                }
+            } else {
+                reports.ConfigScreen(route)
+            }
+        }
         registrations += WorkshopApi.hookRegistrar.afterComposable(
             className = host.navigationView.declaringClass.name,
             methodName = host.navigationView.name,
@@ -54,9 +74,7 @@ class EchoSidebar private constructor(
                         proceed = {
                             if (!closed && opening === request) {
                                 opening = null
-                                if (!host.isModManagementOpen(request.navigator)) {
-                                    host.openModManagement(request.navigator)
-                                }
+                                reports.open(request.navigator)
                             }
                         }
                     )
@@ -78,7 +96,7 @@ class EchoSidebar private constructor(
     @Composable
     private fun SidebarEntry() {
         val navigator = host.navigator.current
-        val selected = host.isModManagementOpen(navigator)
+        val selected = host.reports.isOpen(navigator)
         val click = Modifier.clickable(role = Role.Button) {
             if (!closed && opening == null) opening = Opening(navigator)
         }
@@ -120,11 +138,20 @@ class EchoSidebar private constructor(
         private val LOG = System.getLogger(EchoSidebar::class.java.name)
 
         @JvmStatic
-        fun install(spwVersion: String, dataDirectory: Path): EchoSidebar? {
+        fun install(
+            spwVersion: String,
+            pluginId: String,
+            dataDirectory: Path,
+            captureStatus: Supplier<CaptureStatus>
+        ): EchoSidebar? {
             if (spwVersion != "1.20.0") return null
             return try {
                 if (!WorkshopApi.manager.isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) return null
-                val sidebar = EchoSidebar(SidebarBindings(WorkshopApi::class.java.classLoader), PrivacyNotice(dataDirectory))
+                val sidebar = EchoSidebar(
+                    SidebarBindings(WorkshopApi::class.java.classLoader, pluginId),
+                    PrivacyNotice(dataDirectory),
+                    captureStatus
+                )
                 try {
                     sidebar.register()
                     sidebar
@@ -147,15 +174,13 @@ class EchoSidebar private constructor(
 }
 
 /** SPW 1.20.0 has no public sidebar registration API. Keep its native row and route bindings here. */
-internal class SidebarBindings(loader: ClassLoader) {
+internal class SidebarBindings(loader: ClassLoader, pluginId: String) {
     private val routeType = loader.loadClass("com.xuncorp.voxzen.ui.navigation.ScreenRoute")
     private val navigatorType = loader.loadClass("com.xuncorp.voxzen.ui.navigation.Navigator")
     private val settings = loader.loadClass("${routeType.name}\$Settings").getField("INSTANCE").get(null)
-    private val modManagement = loader.loadClass("${routeType.name}\$ModManagement").getField("INSTANCE").get(null)
     private val routeItem = loader.loadClass("androidx.compose.ui.\u07ea\$\u052a")
     private val getRoute = routeItem.getMethod("\u0528").also { check(it.returnType == routeType) }
-    private val navigate = navigatorType.getMethod("navigate", routeType)
-    private val backStack = navigatorType.getMethod("getNavBackStack")
+    val reports = ReportNavigation(loader, routeType, navigatorType, pluginId)
 
     val rowCaller: Class<*> = loader.loadClass("androidx.compose.ui.\u0765\$\u052f")
     val routeRow: Method = loader.loadClass("androidx.compose.ui.\u0765")
@@ -176,13 +201,6 @@ internal class SidebarBindings(loader: ClassLoader) {
     )
 
     fun isSettings(item: Any?): Boolean = routeItem.isInstance(item) && getRoute.invoke(item) === settings
-
-    fun isModManagementOpen(navigator: Any): Boolean =
-        (backStack.invoke(navigator) as List<*>).lastOrNull() === modManagement
-
-    fun openModManagement(navigator: Any) {
-        navigate.invoke(navigator, modManagement)
-    }
 
     fun row(
         title: String,

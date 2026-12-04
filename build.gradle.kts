@@ -55,6 +55,6 @@ tasks.register<Jar>("cliJar") {
     description = "Build the standalone Echo history CLI"
     archiveBaseName.set("spw-echo-cli")
     from(sourceSets.main.get().output)
-    exclude("**/EchoPlugin*.class", "**/EchoExtension.class", "**/sidebar/**", "META-INF/extensions.idx")
+    exclude("**/EchoPlugin*.class", "**/EchoExtension.class", "**/sidebar/**", "**/reports/**", "META-INF/extensions.idx")
     manifest.attributes["Main-Class"] = "dev.gaboron.echo.EchoCli"
 }

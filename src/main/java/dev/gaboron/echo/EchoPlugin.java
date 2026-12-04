@@ -67,7 +67,7 @@ public final class EchoPlugin extends SpwPlugin {
                 }
             }, "echo-shutdown");
             Runtime.getRuntime().addShutdownHook(shutdownHook);
-            sidebar = EchoSidebar.install(context.getSpwVersion(), dataDirectory);
+            sidebar = EchoSidebar.install(context.getSpwVersion(), context.getPluginId(), dataDirectory, next::status);
         }
     }
 

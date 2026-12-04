@@ -19,6 +19,7 @@ final class EchoRuntime {
     private final Map<String, String> environment;
     private final Host host;
     private final CompletableFuture<Void> done = new CompletableFuture<>();
+    private volatile CaptureStatus status = CaptureStatus.STARTING;
     private volatile boolean closing;
     private boolean started;
     private boolean accepting;
@@ -46,6 +47,10 @@ final class EchoRuntime {
         this.environment = environment;
         this.host = host;
         worker = daemon(this::run, "echo-writer");
+    }
+
+    CaptureStatus status() {
+        return status;
     }
 
     synchronized void start() {
@@ -87,7 +92,10 @@ final class EchoRuntime {
         synchronized (this) {
             closing = true;
             accepting = false;
-            if (!started) done.complete(null);
+            if (!started) {
+                status = CaptureStatus.STOPPED;
+                done.complete(null);
+            }
         }
         java.util.concurrent.locks.LockSupport.unpark(worker);
         snapshots.shutdownNow();
@@ -101,8 +109,10 @@ final class EchoRuntime {
                 store.initialize();
                 record(store);
             }
+            status = CaptureStatus.STOPPED;
             done.complete(null);
         } catch (IOException | RuntimeException failure) {
+            status = CaptureStatus.FAILED;
             LOG.log(System.Logger.Level.ERROR, "Echo recording stopped: " + failure, failure);
             done.completeExceptionally(failure);
         } finally {
@@ -140,6 +150,7 @@ final class EchoRuntime {
                 "library", "requires_library_read", "lyrics", "timeline_features",
                 "unavailable", "playback_actions,source_context,queue,playlists,search,audio_settings,window_events"));
         flush(store, pending);
+        status = enabled ? CaptureStatus.RECORDING : CaptureStatus.PAUSED;
         if (enabled && !closing) initializePlayback();
         long checkAt = started.nanos();
         long flushAt = started.nanos();
@@ -189,6 +200,7 @@ final class EchoRuntime {
                     if (lost > 0) recorder.loss(now, lost);
                     recorder.coverage(now, requested);
                     enabled = requested;
+                    status = enabled ? CaptureStatus.RECORDING : CaptureStatus.PAUSED;
                     if (enabled) {
                         initializePlayback();
                         libraryBaseline = null;

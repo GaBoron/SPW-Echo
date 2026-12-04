@@ -273,8 +273,10 @@ public class EchoBackendTest {
         try {
             assertTrue(probe.await(5, TimeUnit.SECONDS));
             await(() -> contains(store, "library.complete"));
+            assertEquals(CaptureStatus.RECORDING, runtime.status());
             Files.writeString(store.root.resolve("capture-paused"), "1");
             await(() -> contains(store, "capture.paused"));
+            assertEquals(CaptureStatus.PAUSED, runtime.status());
             runtime.offer((recorder, time) -> recorder.seek(time, 999));
         } finally {
             runtime.stop().get(5, TimeUnit.SECONDS);
@@ -285,6 +287,19 @@ public class EchoBackendTest {
                 || event.type().equals("player.seek")));
         assertTrue(events.stream().anyMatch(event -> event.type().equals("session.close")));
         assertTrue(events.stream().anyMatch(event -> event.type().equals("track.embedded_artwork")));
+        assertEquals(CaptureStatus.STOPPED, runtime.status());
+    }
+
+    @Test public void reportsFailedCaptureWhenTheWriterCannotOpen() throws Exception {
+        var store = store();
+        try (var existingWriter = store.lock()) {
+            var runtime = new EchoRuntime(store.root, Map.of(), null);
+            runtime.start();
+            await(() -> runtime.status() == CaptureStatus.FAILED);
+            var failure = assertThrows(ExecutionException.class, () -> runtime.stop().get(5, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof java.io.IOException);
+            assertEquals(CaptureStatus.FAILED, runtime.status());
+        }
     }
 
     @Test public void oneHourOfPositionSamplesUsesCompactIndependentBatches() throws Exception {
