@@ -24,6 +24,9 @@ configurations.runtimeClasspath { exclude(group = "org.jetbrains.kotlin") }
 
 sourceSets.test { java.setSrcDirs(listOf("test/java")) }
 tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8" }
+tasks.processResources {
+    into("dev/gaboron/echo/sidebar") { from("PRIVACY.md") }
+}
 tasks.jar {
     manifest.attributes["Main-Class"] = "dev.gaboron.echo.EchoCli"
 }

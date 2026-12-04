@@ -12,7 +12,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.CompositionLocal
 import androidx.compose.runtime.currentComposer
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -24,13 +28,42 @@ import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.hook.HookHandle
 import org.jetbrains.compose.resources.decodeToSvgPainter
 import java.lang.reflect.Method
+import java.nio.file.Path
 
-class EchoSidebar private constructor(private val host: SidebarBindings) : AutoCloseable {
-    private var registration: HookHandle? = null
+class EchoSidebar private constructor(
+    private val host: SidebarBindings,
+    private val privacy: PrivacyNotice
+) : AutoCloseable {
+    private val registrations = ArrayList<HookHandle>(2)
+    private var opening by mutableStateOf<Opening?>(null)
     @Volatile private var closed = false
 
     private fun register() {
-        registration = WorkshopApi.hookRegistrar.afterComposable(
+        registrations += WorkshopApi.hookRegistrar.afterComposable(
+            className = host.navigationView.declaringClass.name,
+            methodName = host.navigationView.name,
+            inClass = host.navigationShell.name,
+            parameterTypes = emptyList()
+        ) {
+            val request = opening
+            if (!closed && request != null) {
+                key(request) {
+                    PrivacyDialog(
+                        privacy,
+                        dismiss = { if (opening === request) opening = null },
+                        proceed = {
+                            if (!closed && opening === request) {
+                                opening = null
+                                if (!host.isModManagementOpen(request.navigator)) {
+                                    host.openModManagement(request.navigator)
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+        registrations += WorkshopApi.hookRegistrar.afterComposable(
             className = host.routeRow.declaringClass.name,
             methodName = host.routeRow.name,
             inClass = host.rowCaller.name,
@@ -47,9 +80,7 @@ class EchoSidebar private constructor(private val host: SidebarBindings) : AutoC
         val navigator = host.navigator.current
         val selected = host.isModManagementOpen(navigator)
         val click = Modifier.clickable(role = Role.Button) {
-            if (!closed && !host.isModManagementOpen(navigator)) {
-                host.openModManagement(navigator)
-            }
+            if (!closed && opening == null) opening = Opening(navigator)
         }
         val icon: @Composable BoxScope.() -> Unit = {
             val density = LocalDensity.current
@@ -72,24 +103,38 @@ class EchoSidebar private constructor(private val host: SidebarBindings) : AutoC
 
     override fun close() {
         closed = true
-        try {
-            registration?.close()
-        } catch (failure: Exception) {
-            LOG.log(System.Logger.Level.WARNING, "Could not remove Echo sidebar entry", failure)
-        } finally {
-            registration = null
+        opening = null
+        for (handle in registrations.asReversed()) {
+            try {
+                handle.close()
+            } catch (failure: Exception) {
+                LOG.log(System.Logger.Level.WARNING, "Could not remove an Echo navigation hook", failure)
+            }
         }
+        registrations.clear()
     }
+
+    private class Opening(val navigator: Any)
 
     companion object {
         private val LOG = System.getLogger(EchoSidebar::class.java.name)
 
         @JvmStatic
-        fun install(spwVersion: String): EchoSidebar? {
+        fun install(spwVersion: String, dataDirectory: Path): EchoSidebar? {
             if (spwVersion != "1.20.0") return null
             return try {
                 if (!WorkshopApi.manager.isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) return null
-                EchoSidebar(SidebarBindings(WorkshopApi::class.java.classLoader)).apply { register() }
+                val sidebar = EchoSidebar(SidebarBindings(WorkshopApi::class.java.classLoader), PrivacyNotice(dataDirectory))
+                try {
+                    sidebar.register()
+                    sidebar
+                } catch (failure: Exception) {
+                    sidebar.close()
+                    throw failure
+                } catch (failure: LinkageError) {
+                    sidebar.close()
+                    throw failure
+                }
             } catch (failure: Exception) {
                 LOG.log(System.Logger.Level.WARNING, "Echo sidebar is unavailable for this SPW build", failure)
                 null
@@ -115,10 +160,13 @@ internal class SidebarBindings(loader: ClassLoader) {
     val rowCaller: Class<*> = loader.loadClass("androidx.compose.ui.\u0765\$\u052f")
     val routeRow: Method = loader.loadClass("androidx.compose.ui.\u0765")
         .getMethod("\u037f", routeItem, Composer::class.java, Int::class.javaPrimitiveType)
+    val navigationShell: Class<*> = loader.loadClass("androidx.compose.ui.\u1001")
+    private val navigationOwner = loader.loadClass("com.xuncorp.voxzen.ui.navigation.AppNavigationKt")
+    val navigationView: Method = navigationOwner
+        .getMethod("AppNavigation", Composer::class.java, Int::class.javaPrimitiveType)
 
     @Suppress("UNCHECKED_CAST")
-    val navigator = loader.loadClass("com.xuncorp.voxzen.ui.navigation.AppNavigationKt")
-        .getMethod("getLocalNavigator").invoke(null) as CompositionLocal<Any>
+    val navigator = navigationOwner.getMethod("getLocalNavigator").invoke(null) as CompositionLocal<Any>
 
     private val layout = loader.loadClass("androidx.compose.ui.\u06c9").getMethod(
         "\u037f", String::class.java, Boolean::class.javaPrimitiveType, Modifier::class.java,

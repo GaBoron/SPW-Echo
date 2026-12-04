@@ -24,7 +24,8 @@ public final class EchoPlugin extends SpwPlugin {
     public void start() {
         synchronized (EchoPlugin.class) {
             var context = getPluginContext();
-            runtime = new EchoRuntime(EchoPaths.defaultDirectory(), Map.of(
+            var dataDirectory = EchoPaths.defaultDirectory();
+            runtime = new EchoRuntime(dataDirectory, Map.of(
                     "spwVersion", context.getSpwVersion(), "echoVersion", context.getPluginVersion(),
                     "channel", context.getSpwChannel().name(), "os", System.getProperty("os.name"),
                     "api", "0.1.0-dev24"), new EchoRuntime.Host() {
@@ -66,7 +67,7 @@ public final class EchoPlugin extends SpwPlugin {
                 }
             }, "echo-shutdown");
             Runtime.getRuntime().addShutdownHook(shutdownHook);
-            sidebar = EchoSidebar.install(context.getSpwVersion());
+            sidebar = EchoSidebar.install(context.getSpwVersion(), dataDirectory);
         }
     }
 
