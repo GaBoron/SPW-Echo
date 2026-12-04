@@ -5,6 +5,7 @@ package dev.gaboron.echo.reports
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,11 +36,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -65,15 +69,17 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val PAGE_TURN_MS = 720
+private const val PAGE_TURN_MS = 760
 private const val REWIND_TURN_MS = 300
 // Skiko multiplies cameraDistance by 72 when projecting a layer in pixels.
 private const val TRAVEL_CAMERA_PER_PIXEL = 2.5f / 72f
-private const val HINGE_CAMERA_PER_PIXEL = 1.7f / 72f
+private const val HINGE_CAMERA_WIDTHS = 2.15f
 private val rewindTravelEasing = CubicBezierEasing(0.35f, 0.12f, 0.65f, 0.88f)
 
 private enum class ReturnMotion { Cover, Pages }
@@ -102,7 +108,7 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
     for (active in pageTurns) {
         key(active) {
             LaunchedEffect(active) {
-                active.progress.animateTo(1f, tween(active.durationMs, easing = FastOutSlowInEasing))
+                active.progress.animateTo(1f, tween(active.durationMs, easing = LinearEasing))
                 pageTurns.remove(active)
             }
         }
@@ -173,9 +179,10 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
             val fullTurn = returning != ReturnMotion.Pages
             val shape = SaltTheme.shapes.large
             val currentBounds = { lerp(origin(), destination, travel.value) }
-            val windowWidth = with(density) { maxWidth.toPx() }
+            val viewport = with(density) { Size(maxWidth.toPx(), maxHeight.toPx()) }
             Box(
                 Modifier
+                    .zIndex(2f)
                     .absoluteOffset {
                         val center = currentBounds().center
                         IntOffset((center.x - destination.width / 2).roundToInt(), (center.y - destination.height / 2).roundToInt())
@@ -200,7 +207,7 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
                     }
                     .semantics { contentDescription = card.title }
             ) {
-                ReportDeck(card, page, pageTurns, currentBounds, windowWidth) {
+                ReportDeck(card, page, pageTurns, destination.size, currentBounds, viewport) {
                     if (fullTurn) travel.value * 360f else 0f
                 }
             }
@@ -209,7 +216,7 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
                 val ready = returning == null && phase == 1f && pageTurns.isEmpty()
                 val arrowSize = minOf(40.dp, side * 0.8f)
                 Row(
-                    Modifier.align(Alignment.Center).graphicsLayer {
+                    Modifier.align(Alignment.Center).zIndex(1f).graphicsLayer {
                         alpha = ((travel.value - 0.86f) / 0.14f).coerceIn(0f, 1f)
                     },
                     verticalAlignment = Alignment.CenterVertically
@@ -232,39 +239,113 @@ private fun ReportDeck(
     card: ReportCover,
     page: Int,
     turns: List<PageTurn>,
+    cardSize: Size,
     bounds: () -> Rect,
-    windowWidth: Float,
+    viewport: Size,
     deckAngle: () -> Float
 ) {
+    val edgePadding = with(LocalDensity.current) { 12.dp.toPx() }
     Box(Modifier.fillMaxSize()) {
         key(page) {
             ReportFace(card, page, Modifier, deckAngle)
         }
         for (turn in turns.asReversed()) {
             key(turn) {
-                val fold = Modifier.zIndex(if (turn.progress.value < 0.5f) 1f else -1f)
+                val rect = bounds()
+                val margin = if (turn.towardLeft) rect.left else viewport.width - rect.right
+                val sideRoom = (margin - rect.width * 0.22f - edgePadding).coerceAtLeast(0f)
+                val endRoom = (minOf(rect.top, viewport.height - rect.bottom) - edgePadding).coerceAtLeast(0f)
+                val rollLimit = minOf(atan2(sideRoom, rect.height), asin((2 * endRoom / rect.width).coerceIn(0f, 1f)))
+                val pose = turn.pose(cardSize, (rollLimit * 180.0 / PI).toFloat())
+                val camera = pose.cameraDistance(cardSize, rect, viewport, edgePadding / 2)
+                val fold = Modifier.zIndex(if (pose.behind) -1f else 1f)
+                    .then(if (pose.behind) Modifier.behindHinge(turn.towardLeft) else Modifier)
                     .graphicsLayer {
-                        val pose = turn.progress.value
-                        val rect = bounds()
-                        val sideRoom = if (turn.towardLeft) rect.left else windowWidth - rect.right
-                        val roomFraction = ((sideRoom - 12.dp.toPx()) / rect.width).coerceIn(0f, 0.85f)
-                        val axis = if (turn.towardLeft) 0f else 1f
-                        val contact = axis + turn.angleSign * minOf(0.11f, roomFraction * 0.62f) * turnArc(pose)
-                        // Move the contact point across the outgoing leaf while its world-space hinge stays fixed.
-                        transformOrigin = TransformOrigin(contact, 0.5f)
-                        translationX = (axis - contact) * size.width
-                        rotationY = turn.angleSign * pose * 180f
-                        cameraDistance = size.width * HINGE_CAMERA_PER_PIXEL
-                        if (pose > 0.5f) {
-                            val outside = -cos(PI * pose).toFloat()
-                            val fade = (outside / roomFraction.coerceAtLeast(0.015f)).coerceIn(0f, 1f)
-                            alpha = 1f - fade * fade
-                        }
+                        transformOrigin = TransformOrigin(pose.contact.x, pose.contact.y)
+                        translationX = (pose.axis - pose.contact.x) * size.width
+                        translationY = (0.5f - pose.contact.y) * size.height
+                        rotationY = pose.yaw
+                        cameraDistance = camera
                     }
-                ReportFace(card, turn.from, fold) { turn.angleSign * turn.progress.value * 180f }
+                    .graphicsLayer {
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                        rotationZ = pose.roll
+                    }
+                ReportFace(card, turn.from, fold) { pose.yaw }
             }
         }
     }
+}
+
+private fun Modifier.behindHinge(towardLeft: Boolean): Modifier = drawWithContent {
+    // The stationary page occludes its side of the hinge, including the reverse's projected corners.
+    val left = if (towardLeft) -size.width else size.width
+    val right = if (towardLeft) 0f else size.width * 2f
+    clipRect(left = left, top = -size.height, right = right, bottom = size.height * 2f) {
+        this@drawWithContent.drawContent()
+    }
+}
+
+private data class PagePose(
+    val axis: Float,
+    val contact: Offset,
+    val roll: Float,
+    val yaw: Float,
+    val behind: Boolean
+)
+
+private fun PageTurn.pose(size: Size, rollLimit: Float): PagePose {
+    val manual = durationMs == PAGE_TURN_MS
+    val scrub = if (manual) 0.24f else 0.15f
+    val phase = progress.value
+    val axis = if (towardLeft) 0f else 1f
+    val fullRoll = -angleSign * minOf(if (manual) 13f else 6f, rollLimit)
+    val rub = FastOutSlowInEasing.transform((phase / scrub).coerceIn(0f, 1f))
+    val fold = FastOutSlowInEasing.transform(((phase - scrub) / (1f - scrub)).coerceIn(0f, 1f))
+    val roll = fullRoll * rub * (1f - fold)
+    val hinge = Offset(axis * size.width, size.height / 2)
+    val bottom = Offset(size.width / 2, size.height)
+    // At the handoff, preserve the rubbed pose. During the fold, slide the contact from
+    // the point already on the hinge to the opposite edge so the leaf settles under the deck.
+    val start = rotateAbout(hinge, bottom, -fullRoll)
+    val end = Offset((1f - axis) * size.width, hinge.y)
+    val contact = if (fold == 0f) hinge else rotateAbout(lerp(start, end, fold), bottom, roll)
+    val yaw = -angleSign * (8f * rub + 172f * fold)
+    return PagePose(
+        axis, Offset(contact.x / size.width, contact.y / size.height),
+        roll, yaw, abs(yaw) >= 90f
+    )
+}
+
+private fun PagePose.cameraDistance(size: Size, rect: Rect, viewport: Size, padding: Float): Float {
+    var distance = size.width * HINGE_CAMERA_WIDTHS
+    val radians = yaw * PI / 180.0
+    val signedDepth = -sin(radians).toFloat()
+    val horizontal = cos(radians).toFloat()
+    val contactPoint = Offset(contact.x * size.width, contact.y * size.height)
+    val bottom = Offset(size.width / 2, size.height)
+    val axisX = rect.left + axis * rect.width
+    val axisY = rect.center.y
+    for (corner in listOf(Offset.Zero, Offset(size.width, 0f), Offset(0f, size.height), Offset(size.width, size.height))) {
+        val relative = rotateAbout(corner, bottom, roll) - contactPoint
+        val depth = relative.x * signedDepth
+        if (depth <= 0f) continue
+        val x = relative.x * horizontal * rect.width / size.width
+        val y = relative.y * rect.height / size.height
+        val roomX = (if (x < 0f) axisX else viewport.width - axisX) - padding
+        val roomY = (if (y < 0f) axisY else viewport.height - axisY) - padding
+        val reach = maxOf(abs(x) / roomX.coerceAtLeast(1f), abs(y) / roomY.coerceAtLeast(1f))
+        // Bound the near corner's magnification by moving the camera back on the same fixed axis.
+        distance = maxOf(distance, depth / (1f - reach.coerceAtMost(0.985f)))
+    }
+    return distance / 72f
+}
+
+private fun rotateAbout(point: Offset, pivot: Offset, degrees: Float): Offset {
+    val radians = degrees * PI / 180.0
+    val x = point.x - pivot.x
+    val y = point.y - pivot.y
+    return pivot + Offset((x * cos(radians) - y * sin(radians)).toFloat(), (x * sin(radians) + y * cos(radians)).toFloat())
 }
 
 @Composable
