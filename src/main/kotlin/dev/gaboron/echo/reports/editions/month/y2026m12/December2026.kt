@@ -26,7 +26,7 @@ internal object December2026 {
     fun Cover() {
         val image by produceState<ImageBitmap?>(null) {
             value = withContext(Dispatchers.IO) {
-                javaClass.getResourceAsStream(artwork)?.use { it.readBytes().decodeToImageBitmap() }
+                December2026::class.java.getResourceAsStream(artwork)?.use { it.readBytes().decodeToImageBitmap() }
             }
         }
         val cover = image
