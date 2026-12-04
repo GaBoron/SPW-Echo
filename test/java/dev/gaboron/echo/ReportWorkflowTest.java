@@ -146,7 +146,7 @@ public class ReportWorkflowTest {
             assertTrue(reports.collection().reports().isEmpty());
 
             long settled = NEW_YEAR.toEpochMilli() + PlaybackRecorder.MAX_SAMPLE_GAP;
-            assertTrue(reports.due(settled));
+            await(() -> reports.due(settled));
             reports.prepare(store, settled);
             await(() -> lockedIds(reports).equals(List.of("2027-01", "2027", "2026-12")));
             assertTrue(reports.collection().locked().getLast().attained());

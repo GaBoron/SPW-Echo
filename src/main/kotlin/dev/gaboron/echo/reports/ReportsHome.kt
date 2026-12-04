@@ -297,7 +297,8 @@ private fun ShelfCard(
                 Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.58f)).clearAndSetSemantics {},
                 contentAlignment = Alignment.Center
             ) {
-                val fontSize = with(LocalDensity.current) { (maxWidth * 0.064f).toSp() }.coerceIn(9.sp, 16.sp)
+                val scaledSp = with(LocalDensity.current) { (maxWidth * 0.064f).toSp().value }
+                val fontSize = scaledSp.coerceIn(9f, 16f).sp
                 Text(
                     lockMessage,
                     Modifier.padding(horizontal = 6.dp),
