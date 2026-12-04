@@ -9,11 +9,13 @@ import java.util.List;
 import java.util.Properties;
 import java.util.zip.ZipFile;
 
-/** The declarative report package. Its entries are read directly from the verified archive. */
-public record ReportAssets(Path archive, String title, Motion motion, List<Page> pages) {
+/** Cover and compatibility metadata from a verified report bundle. */
+public record ReportAssets(Path archive, String title, Motion motion, List<Page> pages, boolean hasProgram) {
     private static final int MAX_IMAGE = 16 * 1024 * 1024;
     private static final String COVER = "cover.webp";
     private static final String SHEET = "motion.webp";
+    static final String PROGRAM = "program.jar";
+    static final int MAX_PROGRAM = 32 * 1024 * 1024;
 
     public record Motion(int frames, int columns, int frameMillis) {}
     public record Page(String title, String text, String image) {}
@@ -35,6 +37,8 @@ public record ReportAssets(Path archive, String title, Motion motion, List<Page>
                 int millis = number(manifest, "motion.frameMillis", 0, 50, 2000);
                 motion = new Motion(frames, columns, millis);
             }
+            boolean hasProgram = zip.getEntry(PROGRAM) != null;
+            if (hasProgram) entry(zip, PROGRAM, MAX_PROGRAM);
             var pages = new ArrayList<Page>();
             int count = number(manifest, "pages.count", 0, 0, 32);
             for (int index = 1; index <= count; index++) {
@@ -46,7 +50,8 @@ public record ReportAssets(Path archive, String title, Motion motion, List<Page>
                 }
                 pages.add(new Page(manifest.getProperty(prefix + "title", ""), manifest.getProperty(prefix + "text", ""), image));
             }
-            return new ReportAssets(archive, manifest.getProperty("cover.title", ""), motion, List.copyOf(pages));
+            return new ReportAssets(archive, manifest.getProperty("cover.title", ""), motion, List.copyOf(pages),
+                    hasProgram);
         } catch (IllegalArgumentException failure) {
             throw new IOException("Invalid report bundle manifest", failure);
         }

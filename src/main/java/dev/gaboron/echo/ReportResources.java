@@ -14,6 +14,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
+import java.util.zip.ZipInputStream;
 
 /** Fetches the release index and caches validated immutable bundles in the local Echo data directory. */
 public final class ReportResources {
@@ -94,6 +95,26 @@ public final class ReportResources {
             return null;
         }
         return assets;
+    }
+
+    Path programJar(ReportRelease release) throws IOException {
+        var assets = verified(release);
+        if (assets == null || !assets.hasProgram()) throw new IOException("No verified Echo report program");
+        byte[] bundle;
+        try (var input = Files.newInputStream(assets.archive())) {
+            bundle = readBounded(input, MAX_BUNDLE);
+        }
+        if (!hash(bundle).equals(release.sha256())) throw new IOException("Echo report bundle checksum mismatch");
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(bundle))) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                if (!entry.isDirectory() && entry.getName().equals(ReportAssets.PROGRAM)) {
+                    var jar = assets.archive().resolveSibling(assets.archive().getFileName() + ".jar");
+                    write(jar, readBounded(zip, ReportAssets.MAX_PROGRAM));
+                    return jar;
+                }
+            }
+        }
+        throw new IOException("Missing Echo report program");
     }
 
     private ReportAssets acquireUnchecked(ReportRelease release) {

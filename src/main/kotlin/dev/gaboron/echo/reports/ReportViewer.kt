@@ -372,10 +372,13 @@ private fun ReportFace(
         } else {
             val opacity = remember { Animatable(if (enterBody) 0f else 1f) }
             LaunchedEffect(enterBody) {
-                if (enterBody) opacity.animateTo(1f, tween(190))
+                if (enterBody) opacity.animateTo(1f, tween(220))
                 else opacity.snapTo(1f)
             }
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = opacity.value }, content = card.pages[page - 1])
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                alpha = opacity.value
+                translationY = 6.dp.toPx() * (1f - opacity.value)
+            }, content = card.pages[page - 1])
         }
     }
 }

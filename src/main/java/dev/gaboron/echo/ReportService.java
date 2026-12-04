@@ -1,5 +1,7 @@
 package dev.gaboron.echo;
 
+import dev.gaboron.echo.reportapi.ReportPage;
+
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.channels.Channels;
@@ -33,8 +35,9 @@ public final class ReportService {
         static final Collection EMPTY = new Collection(List.of(), Set.of(), List.of(), Map.of());
     }
 
-    private record Saved(ListeningReport report, long releaseAt) {}
+    private record Saved(ListeningReport report, long releaseAt, ReportHistory history) {}
 
+    private final Path root;
     private final Path directory;
     private final Clock clock;
     private final ReportResources resources;
@@ -47,6 +50,7 @@ public final class ReportService {
     private final Map<String, Saved> settled = new HashMap<>();
     private final Map<String, ReportProgress> progressReaders = new HashMap<>();
     private final Map<String, Long> retry = new HashMap<>();
+    private final Map<ReportRelease, ReportModule> modules = new HashMap<>();
     private final AtomicBoolean progressRequested = new AtomicBoolean();
     private volatile Collection collection = Collection.EMPTY;
     private volatile long nextCheck = NEVER;
@@ -58,7 +62,8 @@ public final class ReportService {
     }
 
     ReportService(Path root, Clock clock, ReportResources resources) {
-        directory = root.resolve("reports");
+        this.root = root.toAbsolutePath().normalize();
+        directory = this.root.resolve("reports");
         this.clock = clock;
         this.resources = resources;
     }
@@ -71,6 +76,29 @@ public final class ReportService {
         var request = resources.request(release);
         request.thenAccept(assets -> submit(() -> pinLegacy(release)));
         return request;
+    }
+
+    public CompletableFuture<List<ReportPage>> requestPages(String id) {
+        var report = collection.reports().stream().filter(item -> item.id().equals(id)).findFirst().orElse(null);
+        if (report == null || report.release() == null || report.programResult() == null) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("No saved Echo report program result"));
+        }
+        return resources.request(report.release()).thenApplyAsync(ignored -> {
+            try {
+                return List.copyOf(module(report.release()).provider().get().pages(report.resultBytes()));
+            } catch (IOException | RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
+                LOG.log(System.Logger.Level.WARNING, "Could not prepare Echo report pages for " + id, failure);
+                throw new CompletionException(failure);
+            }
+        }, worker);
+    }
+
+    private ReportModule module(ReportRelease release) throws IOException {
+        var existing = modules.get(release);
+        if (existing != null) return existing;
+        var loaded = ReportModule.open(resources.programJar(release));
+        modules.put(release, loaded);
+        return loaded;
     }
 
     public void refreshProgress() {
@@ -166,6 +194,14 @@ public final class ReportService {
         resources.close();
         worker.shutdownNow();
         worker.close();
+        for (var module : modules.values()) {
+            try {
+                module.close();
+            } catch (IOException failure) {
+                LOG.log(System.Logger.Level.WARNING, "Could not close Echo report JAR", failure);
+            }
+        }
+        modules.clear();
     }
 
     private void submit(Runnable task) {
@@ -250,7 +286,11 @@ public final class ReportService {
                 finish(id);
                 return;
             }
-            var ready = new Saved(history.stats().finish(clock.instant(), history.damage()), edition.releaseMillis(store.calendarZone));
+            var release = edition.resources();
+            var assets = release == null ? null : resources.verified(release);
+            var rawHistory = release != null && (assets == null || assets.hasProgram()) ? ReportHistory.capture(files) : null;
+            var ready = new Saved(history.stats().finish(clock.instant(), history.damage()),
+                    edition.releaseMillis(store.calendarZone), rawHistory);
             save(ready, READY_SUFFIX);
             settled.put(id, ready);
             progress.remove(id);
@@ -269,7 +309,8 @@ public final class ReportService {
         var id = report.id();
         if (time < Math.max(ready.releaseAt(), retry.getOrDefault(id, Long.MIN_VALUE))) return;
         var release = report.release();
-        if (release != null && resources.verified(release) == null) {
+        var assets = release == null ? null : resources.verified(release);
+        if (release != null && assets == null) {
             retry.put(id, time + ERROR_RETRY);
             resources.request(release).thenAccept(ignored -> submit(() -> {
                 if (settled.get(id) != ready) return;
@@ -281,12 +322,20 @@ public final class ReportService {
             return;
         }
         try {
+            if (ready.history() != null && assets != null && assets.hasProgram()) {
+                var input = ready.history().input(report, root);
+                var result = module(release).provider().get().calculate(input);
+                report = report.withResult(result);
+                var completed = new Saved(report, ready.releaseAt(), null);
+                save(completed, READY_SUFFIX);
+                settled.put(id, completed);
+            }
             Files.move(directory.resolve(id + READY_SUFFIX), directory.resolve(id + REPORT_SUFFIX),
                     StandardCopyOption.ATOMIC_MOVE);
             published.put(id, report);
             if (!Files.isRegularFile(directory.resolve(id + ".seen"), LinkOption.NOFOLLOW_LINKS)) unread.add(id);
             finish(id);
-        } catch (IOException failure) {
+        } catch (IOException | RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
             retry.put(id, time + ERROR_RETRY);
             LOG.log(System.Logger.Level.WARNING, "Could not publish Echo report " + id, failure);
         }
@@ -299,7 +348,7 @@ public final class ReportService {
                 report.listeningMs(), report.playerActivityMs(), report.playsStarted(), report.activeDays(),
                 report.tracksHeard(), report.damagedFrames(), report.coverTier(), release);
         try {
-            save(new Saved(pinned, 0), REPORT_SUFFIX);
+            save(new Saved(pinned, 0, null), REPORT_SUFFIX);
             published.put(report.id(), pinned);
             publishCollection(collection.locked());
         } catch (IOException failure) {
@@ -397,13 +446,15 @@ public final class ReportService {
     private void save(Saved snapshot, String suffix) throws IOException {
         var report = snapshot.report();
         var data = new Properties();
-        data.setProperty("schema", "3");
+        data.setProperty("schema", "4");
         data.setProperty("coverTier", report.coverTier().name());
         data.setProperty("releaseAt", Long.toString(snapshot.releaseAt()));
         if (report.release() != null) {
             data.setProperty("resourceVersion", report.release().version());
             data.setProperty("resourceSha256", report.release().sha256());
         }
+        if (snapshot.history() != null) data.setProperty("history", snapshot.history().encode());
+        if (report.programResult() != null) data.setProperty("programResult", report.programResult());
         data.setProperty("start", report.start().toString());
         data.setProperty("end", report.end().toString());
         data.setProperty("zone", report.calendarZone().getId());
@@ -431,7 +482,7 @@ public final class ReportService {
         }
         var tier = switch (data.getProperty("schema", "")) {
             case "1" -> CoverTier.STATIC;
-            case "2", "3" -> CoverTier.valueOf(data.getProperty("coverTier", ""));
+            case "2", "3", "4" -> CoverTier.valueOf(data.getProperty("coverTier", ""));
             default -> throw new IOException("Unsupported Echo report schema");
         };
         if (tier == CoverTier.NONE) throw new IOException("Uncollectible Echo report");
@@ -441,9 +492,12 @@ public final class ReportService {
                 ZoneId.of(data.getProperty("zone")), Instant.parse(data.getProperty("generatedAt")),
                 Long.parseLong(data.getProperty("listeningMs")), Long.parseLong(data.getProperty("playerActivityMs")),
                 Long.parseLong(data.getProperty("playsStarted")), Integer.parseInt(data.getProperty("activeDays")),
-                Integer.parseInt(data.getProperty("tracksHeard")), Integer.parseInt(data.getProperty("damagedFrames")), tier, resource);
+                Integer.parseInt(data.getProperty("tracksHeard")), Integer.parseInt(data.getProperty("damagedFrames")),
+                tier, resource, data.getProperty("programResult"));
         var defaultTime = report.end().atStartOfDay(report.calendarZone()).toInstant().toEpochMilli()
                 + PlaybackRecorder.MAX_SAMPLE_GAP;
-        return new Saved(report, Long.parseLong(data.getProperty("releaseAt", Long.toString(defaultTime))));
+        var history = data.getProperty("history");
+        return new Saved(report, Long.parseLong(data.getProperty("releaseAt", Long.toString(defaultTime))),
+                history == null ? null : ReportHistory.decode(history));
     }
 }

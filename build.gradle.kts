@@ -59,6 +59,14 @@ tasks.register<Jar>("cliJar") {
     archiveBaseName.set("spw-echo-cli")
     from(sourceSets.main.get().output)
     exclude("**/EchoPlugin*.class", "**/EchoExtension.class", "**/Native*Capture*.class",
-        "**/sidebar/**", "**/reports/**", "META-INF/extensions.idx")
+        "**/sidebar/**", "**/reports/**", "**/reportapi/**", "META-INF/extensions.idx")
     manifest.attributes["Main-Class"] = "dev.gaboron.echo.EchoCli"
+}
+
+tasks.register<Jar>("reportSdkJar") {
+    group = "build"
+    description = "Build the SDK for independent Echo report editions"
+    archiveBaseName.set("spw-echo-report-sdk")
+    from(sourceSets.main.get().output)
+    include("dev/gaboron/echo/reportapi/**", "META-INF/*.kotlin_module")
 }

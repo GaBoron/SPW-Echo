@@ -80,7 +80,8 @@ internal data class ReportCover(
     val pages: List<ReportPage> = emptyList(),
     val lockMessage: String? = null,
     val dynamic: Boolean = false,
-    val pendingAssets: ReportRelease? = null
+    val pendingAssets: ReportRelease? = null,
+    val hasProgramResult: Boolean = false
 )
 
 internal const val REPORT_CARD_RATIO = 9f / 16f
@@ -153,12 +154,25 @@ internal fun ReportsHome(
     )
     if (visible) {
         opened?.let { current ->
-            ReportViewer(current.card, current.origin) { opened = null }
+            OpenReport(current.card, current.origin, service) { opened = null }
         }
     }
 }
 
 private class OpenedReport(val card: ReportCover, val origin: () -> Rect)
+
+@Composable
+private fun OpenReport(card: ReportCover, origin: () -> Rect, service: ReportService, onClosed: () -> Unit) {
+    val body by produceState(card.pages, card.id, service) {
+        if (card.hasProgramResult) {
+            val pages = suspendCancellableCoroutine { continuation ->
+                service.requestPages(card.id).whenComplete { pages, _ -> continuation.resume(pages) }
+            }
+            value = pages?.map(::programPage) ?: listOf({ ReportBodyUnavailable() })
+        }
+    }
+    ReportViewer(card.copy(pages = body), origin, onClosed)
+}
 
 private fun lockedCard(edition: ReportService.LockedEdition, design: ReportEditionDesign?): ReportCover {
     val start = edition.start()
@@ -178,12 +192,16 @@ private fun lockedCard(edition: ReportService.LockedEdition, design: ReportEditi
 
 private fun reportCard(report: ListeningReport, release: ReportRelease?, design: ReportEditionDesign?): ReportCover {
     val title = reportTitle(report)
-    if (design != null) {
-        return ReportCover(report.id(), title, design.cover, design.pages(report),
-            dynamic = report.coverTier() == CoverTier.DYNAMIC)
+    val compiled = report.programResult() != null
+    val pages: List<ReportPage> = when {
+        compiled -> emptyList()
+        design != null -> design.pages(report)
+        else -> listOf({ ReportSummary(report) })
     }
-    return ReportCover(report.id(), title, titleCover(title), listOf({ ReportSummary(report) }),
-        pendingAssets = release)
+    return ReportCover(report.id(), title, design?.cover ?: titleCover(title), pages,
+        dynamic = report.coverTier() == CoverTier.DYNAMIC,
+        pendingAssets = release.takeIf { design == null },
+        hasProgramResult = compiled)
 }
 
 private fun titleCover(title: String): CoverFace = {
