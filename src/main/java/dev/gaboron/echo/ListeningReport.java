@@ -8,7 +8,7 @@ import java.time.ZoneId;
 public record ListeningReport(
         String id, LocalDate start, LocalDate end, ZoneId calendarZone, Instant generatedAt,
         long listeningMs, long playerActivityMs, long playsStarted, int activeDays, int tracksHeard,
-        int damagedFrames
+        int damagedFrames, CoverTier coverTier, ReportRelease release
 ) {
     public boolean yearly() {
         return id.length() == 4;

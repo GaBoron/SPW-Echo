@@ -6,37 +6,100 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
+import dev.gaboron.echo.ReportAssets
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import org.jetbrains.compose.resources.decodeToImageBitmap
+import org.jetbrains.skia.Image as SkiaImage
+import kotlin.math.roundToInt
 
-internal class ReportCoverImage(path: String, private val title: String) {
-    private val bitmap = lazy {
-        // Resolve assets through the Echo class loader, including when decoding on an IO coroutine.
-        ReportCoverImage::class.java.getResourceAsStream("editions/$path/cover.webp")
-            ?.use { it.readBytes().decodeToImageBitmap() }
-    }
+internal class ReportCoverImage(private val assets: ReportAssets) {
+    private val cover = lazy { loadArtwork { assets.cover() } }
 
     @Composable
-    fun Draw() {
-        val image by produceState<ImageBitmap?>(if (bitmap.isInitialized()) bitmap.value else null, this) {
-            if (value == null) value = withContext(Dispatchers.IO) { bitmap.value }
+    fun Draw(playMotion: Boolean) {
+        val image by produceState<ImageBitmap?>(if (cover.isInitialized()) cover.value else null, this) {
+            if (value == null) value = withContext(Dispatchers.IO) { cover.value }
         }
-        val cover = image
-        if (cover == null) {
+        val bitmap = image
+        if (bitmap == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(title, style = SaltTheme.textStyles.largeTitle)
+                Text(assets.title(), style = SaltTheme.textStyles.largeTitle)
             }
-        } else {
-            Image(cover, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            return
         }
+        val motion = assets.motion()
+        val active = if (playMotion && LocalWindowInfo.current.isWindowFocused) motion else null
+        val moving = if (active == null) Modifier else MotionSheet(assets, active)
+        Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize().then(moving), contentScale = ContentScale.Crop)
+    }
+}
+
+@Composable
+private fun MotionSheet(assets: ReportAssets, motion: ReportAssets.Motion): Modifier {
+    val sheet by produceState<ImageBitmap?>(null, assets) {
+        value = withContext(Dispatchers.IO) { loadArtwork { assets.motionSheet() } }
+    }
+    val bitmap = sheet ?: return Modifier
+    val rows = (motion.frames() + motion.columns() - 1) / motion.columns()
+    val width = bitmap.width / motion.columns()
+    val height = bitmap.height / rows
+    if (height <= 0 || width <= 0 || bitmap.width % motion.columns() != 0 || bitmap.height % rows != 0
+        || width * 16 != height * 9) return Modifier
+    val frame = remember(assets) { mutableIntStateOf(-1) }
+    LaunchedEffect(assets) {
+        while (isActive) {
+            val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+            if (scale == 0f) break
+            frame.intValue = (frame.intValue + 1) % motion.frames()
+            delay((motion.frameMillis() * scale).toLong().coerceAtLeast(1L))
+        }
+    }
+    return Modifier.drawWithContent {
+        drawContent()
+        val index = frame.intValue
+        if (index >= 0) {
+            drawImage(
+                bitmap,
+                srcOffset = IntOffset(index % motion.columns() * width, index / motion.columns() * height),
+                srcSize = IntSize(width, height),
+                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
+            )
+        }
+    }
+}
+
+internal fun loadArtwork(bytes: () -> ByteArray): ImageBitmap? {
+    return try {
+        val image = SkiaImage.makeFromEncoded(bytes())
+        image.use {
+            if (image.width > 4096 || image.height > 4096 || image.width.toLong() * image.height > 12_000_000) null
+            else image.toComposeImageBitmap()
+        }
+    } catch (failure: IOException) {
+        null
+    } catch (failure: IllegalArgumentException) {
+        null
+    } catch (failure: IllegalStateException) {
+        null
     }
 }

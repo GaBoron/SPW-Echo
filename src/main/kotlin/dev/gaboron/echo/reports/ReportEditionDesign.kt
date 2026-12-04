@@ -1,78 +1,68 @@
+@file:OptIn(com.moriafly.salt.ui.UnstableSaltUiApi::class)
+
 package dev.gaboron.echo.reports
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
 import dev.gaboron.echo.ListeningReport
-import java.io.IOException
-import java.util.Properties
+import dev.gaboron.echo.ReportAssets
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal typealias ReportPage = @Composable BoxScope.() -> Unit
+internal typealias CoverFace = @Composable BoxScope.(playMotion: Boolean) -> Unit
 
-/** Implemented by an edition that supplies pages after its cover. */
-internal interface ReportEditionPages {
-    fun pages(report: ListeningReport): List<ReportPage>
-}
+/** Adapts downloaded page data to the existing Compose page slots. */
+internal class ReportEditionDesign(private val assets: ReportAssets) {
+    private val artwork = ReportCoverImage(assets)
+    val cover: CoverFace = { playMotion -> artwork.Draw(playMotion) }
 
-internal class ReportEditionDesign(path: String, title: String, private val content: ReportEditionPages?) {
-    private val artwork = ReportCoverImage(path, title)
-    val cover: ReportPage = { artwork.Draw() }
-
-    fun pages(report: ListeningReport): List<ReportPage> = listOf(cover) + content?.pages(report).orEmpty()
-}
-
-internal object BundledReportDesigns {
-    private val logger = System.getLogger(BundledReportDesigns::class.java.name)
-    private val periodId = Regex("[0-9]{4}(-(0[1-9]|1[0-2]))?")
-    private val designs = HashMap<String, ReportEditionDesign?>()
-
-    @Synchronized
-    fun find(period: String): ReportEditionDesign? {
-        if (!periodId.matches(period)) return null
-        if (period !in designs) designs[period] = read(period)
-        return designs[period]
+    fun pages(report: ListeningReport): List<ReportPage> = assets.pages().map { page ->
+        val title = renderText(page.title(), report)
+        val text = renderText(page.text(), report)
+        val content: ReportPage = { Page(assets, page.image(), title, text) }
+        content
     }
 
-    private fun read(period: String): ReportEditionDesign? {
-        val folder = if (period.length == 4) "year/$period" else "month/$period"
-        val metadata = Properties()
-        try {
-            val stream = BundledReportDesigns::class.java.getResourceAsStream("editions/$folder/edition.properties")
-                ?: return null
-            stream.bufferedReader(Charsets.UTF_8).use(metadata::load)
-            if (metadata.getProperty("schema") != "1") {
-                logger.log(System.Logger.Level.WARNING, "Unsupported report design schema for $period")
-                return null
-            }
-        } catch (failure: IOException) {
-            logger.log(System.Logger.Level.WARNING, "Could not read report design for $period", failure)
-            return null
-        } catch (failure: IllegalArgumentException) {
-            logger.log(System.Logger.Level.WARNING, "Invalid report design for $period", failure)
-            return null
+    private fun renderText(text: String, report: ListeningReport): String = text
+        .replace("{period}", report.id())
+        .replace("{listeningMinutes}", (report.listeningMs() / 60_000).toString())
+        .replace("{activeDays}", report.activeDays().toString())
+        .replace("{tracksHeard}", report.tracksHeard().toString())
+        .replace("{playsStarted}", report.playsStarted().toString())
+}
+
+@Composable
+private fun BoxScope.Page(assets: ReportAssets, imageName: String, title: String, text: String) {
+    if (imageName.isNotEmpty()) {
+        val image by produceState<ImageBitmap?>(null, assets, imageName) {
+            value = withContext(Dispatchers.IO) { loadArtwork { assets.image(imageName) } }
         }
-        val caption = metadata.getProperty("cover.title", period)
-        val renderer = metadata.getProperty("pages.renderer")?.trim()?.takeIf { it.isNotEmpty() }
-        return ReportEditionDesign(folder, caption, renderer?.let { loadPages(it, period) })
+        image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }
-
-    private fun loadPages(name: String, period: String): ReportEditionPages? {
-        val owner = ReportEditionPages::class.java.classLoader
-        return try {
-            val type = Class.forName(name, false, owner)
-            require(type.classLoader === owner) { "Report pages must be bundled with Echo" }
-            type.asSubclass(ReportEditionPages::class.java).getConstructor().newInstance()
-        } catch (failure: ReflectiveOperationException) {
-            logger.log(System.Logger.Level.WARNING, "Could not load pages for $period", failure)
-            null
-        } catch (failure: IllegalArgumentException) {
-            logger.log(System.Logger.Level.WARNING, "Invalid pages renderer for $period", failure)
-            null
-        } catch (failure: ClassCastException) {
-            logger.log(System.Logger.Level.WARNING, "Invalid pages renderer for $period", failure)
-            null
-        } catch (failure: LinkageError) {
-            logger.log(System.Logger.Level.WARNING, "Could not link pages for $period", failure)
-            null
+    if (title.isNotBlank() || text.isNotBlank()) {
+        Column(
+            Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (title.isNotBlank()) Text(title, style = SaltTheme.textStyles.largeTitle)
+            if (text.isNotBlank()) Text(text)
         }
     }
 }

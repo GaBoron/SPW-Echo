@@ -100,13 +100,13 @@ final class ReportStatistics {
         return Instant.ofEpochMilli(utc).atZone(zone).toLocalDate();
     }
 
-    boolean reachedMinimum() {
-        return listening >= edition.requiredListeningMillis();
+    CoverTier coverTier() {
+        return edition.coverTier(listening);
     }
 
     ListeningReport finish(Instant generatedAt, int damage) {
         if (!hasPlayback && playerActivity == 0 && playsStarted == 0) return null;
         return new ListeningReport(edition.id(), edition.start(), edition.end(), zone, generatedAt,
-                listening, playerActivity, playsStarted, activeDays.size(), tracks.size(), damage);
+                listening, playerActivity, playsStarted, activeDays.size(), tracks.size(), damage, coverTier(), edition.resources());
     }
 }

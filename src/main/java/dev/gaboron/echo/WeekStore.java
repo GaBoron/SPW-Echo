@@ -166,15 +166,15 @@ final class WeekStore {
     }
 
     static void read(Path file, Consumer<EchoEvent> events, Consumer<Damage> damage) throws IOException {
-        read(file, Long.MAX_VALUE, events, damage);
+        read(file, 0, Long.MAX_VALUE, events, damage);
     }
 
-    private static void read(Path file, long limit, Consumer<EchoEvent> events, Consumer<Damage> damage) throws IOException {
+    private static void read(Path file, long start, long limit, Consumer<EchoEvent> events,
+                             Consumer<Damage> damage) throws IOException {
         try (var in = new RandomAccessFile(file.toFile(), "r")) {
             long lengthAtOpen = in.length();
             if (limit != Long.MAX_VALUE && lengthAtOpen < limit) throw new EOFException("Echo history was truncated: " + file);
             long size = Math.min(limit, lengthAtOpen);
-            long start = 0;
             while (start < size) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Echo history read interrupted");
                 in.seek(start);
@@ -207,7 +207,11 @@ final class WeekStore {
     }
 
     static void read(CommittedFile file, Consumer<EchoEvent> events, Consumer<Damage> damage) throws IOException {
-        read(file.path(), file.size(), events, damage);
+        read(file, 0, events, damage);
+    }
+
+    static void read(CommittedFile file, long offset, Consumer<EchoEvent> events, Consumer<Damage> damage) throws IOException {
+        read(file.path(), offset, file.size(), events, damage);
     }
 
     private static long findFrame(RandomAccessFile in, long start, long end) throws IOException {

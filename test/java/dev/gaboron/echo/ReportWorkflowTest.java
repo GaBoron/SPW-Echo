@@ -10,6 +10,7 @@ import java.time.*;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -43,6 +44,21 @@ public class ReportWorkflowTest {
         assertEquals(1_600, next.listeningMs());
         assertEquals(1, prior.activeDays());
         assertEquals(1, next.tracksHeard());
+    }
+
+    @Test public void eachEditionUsesBothInclusiveListeningThresholds() throws Exception {
+        var editions = catalog("2026-12\n2026\n");
+        checkThresholds(editions.get(0), 1, 15);
+        checkThresholds(editions.get(1), 12, 180);
+    }
+
+    private static void checkThresholds(ReportEdition edition, int staticHours, int dynamicHours) {
+        long still = Duration.ofHours(staticHours).toMillis();
+        long motion = Duration.ofHours(dynamicHours).toMillis();
+        assertEquals(CoverTier.NONE, edition.coverTier(still - 1));
+        assertEquals(CoverTier.STATIC, edition.coverTier(still));
+        assertEquals(CoverTier.STATIC, edition.coverTier(motion - 1));
+        assertEquals(CoverTier.DYNAMIC, edition.coverTier(motion));
     }
 
     @Test public void theBoundaryCheckpointKeepsPlaybackContinuousForTheNextReport() throws Exception {
@@ -82,6 +98,7 @@ public class ReportWorkflowTest {
             await(() -> first.collection().unread().equals(Set.of("2026", "2026-12")));
             assertEquals(List.of(twelveHours, twelveHours),
                     first.collection().reports().stream().map(ListeningReport::listeningMs).toList());
+            assertTrue(first.collection().reports().stream().allMatch(report -> report.coverTier() == CoverTier.STATIC));
             first.acknowledge(Set.of("2026-12"));
             await(() -> first.collection().unread().equals(Set.of("2026")));
         } finally {
@@ -134,44 +151,105 @@ public class ReportWorkflowTest {
             reports.start(ZONE, () -> editions);
             await(() -> reports.collection().locked().size() == 2);
             assertEquals(List.of("2026-12", "2026"), lockedIds(reports));
-            assertTrue(reports.collection().locked().stream().noneMatch(ReportService.LockedEdition::attained));
+            assertTrue(reports.collection().locked().stream().allMatch(edition -> edition.attained() == CoverTier.NONE));
             assertTrue(reports.collection().unread().isEmpty());
 
             store.append(List.of(listening(1, -hour - 1_000, -1_000)));
             reports.refreshProgress();
             assertTrue(reports.due(clock.millis()));
             reports.prepare(store, clock.millis());
-            await(() -> reports.collection().locked().getFirst().attained());
-            assertFalse(reports.collection().locked().getLast().attained());
+            await(() -> reports.collection().locked().getFirst().attained() == CoverTier.STATIC);
+            assertTrue(reports.collection().locked().getFirst().needsProgress());
+            assertEquals(CoverTier.NONE, reports.collection().locked().getLast().attained());
             assertTrue(reports.collection().reports().isEmpty());
 
             long settled = NEW_YEAR.toEpochMilli() + PlaybackRecorder.MAX_SAMPLE_GAP;
             await(() -> reports.due(settled));
             reports.prepare(store, settled);
             await(() -> lockedIds(reports).equals(List.of("2027-01", "2027", "2026-12")));
-            assertTrue(reports.collection().locked().getLast().attained());
+            assertEquals(CoverTier.STATIC, reports.collection().locked().getLast().attained());
+            assertFalse(reports.collection().locked().getLast().needsProgress());
             assertTrue(Files.isRegularFile(store.root.resolve("reports/2026.missed")));
             assertTrue(reports.collection().unread().isEmpty());
-
-            long release = NEW_YEAR.plus(Duration.ofDays(1)).toEpochMilli();
-            await(() -> reports.due(release));
-            reports.prepare(store, release);
-            await(() -> reports.collection().unread().equals(Set.of("2026-12")));
-            assertEquals(List.of("2027-01", "2027"), lockedIds(reports));
-            assertEquals(hour, reports.collection().reports().getFirst().listeningMs());
         } finally {
             reports.close();
         }
 
-        store.append(List.of(listening(2, -Duration.ofHours(14).toMillis(), -hour - 1_000)));
-        var later = Clock.fixed(NEW_YEAR.plus(Duration.ofDays(2)), ZONE);
+        store.append(List.of(listening(2, -Duration.ofHours(200).toMillis(), -hour - 1_000)));
+        var later = Clock.fixed(NEW_YEAR.plus(Duration.ofDays(1)), ZONE);
         var restarted = new ReportService(store.root, later);
         try {
             restarted.start(ZONE, () -> editions);
-            await(() -> lockedIds(restarted).equals(List.of("2027-01", "2027")));
+            await(() -> restarted.due(later.millis()));
+            assertEquals(CoverTier.STATIC, restarted.collection().locked().getLast().attained());
+            assertTrue(restarted.collection().reports().isEmpty());
+            restarted.prepare(store, later.millis());
+            await(() -> restarted.collection().unread().equals(Set.of("2026-12")));
+            assertEquals(List.of("2027-01", "2027"), lockedIds(restarted));
             assertFalse(restarted.due(later.millis()));
-            assertEquals(List.of("2026-12"), restarted.collection().reports().stream().map(ListeningReport::id).toList());
+            var report = restarted.collection().reports().getFirst();
+            assertEquals("2026-12", report.id());
+            assertEquals(hour, report.listeningMs());
+            assertEquals(CoverTier.STATIC, report.coverTier());
             assertFalse(Files.exists(store.root.resolve("reports/2026.report")));
+        } finally {
+            restarted.close();
+        }
+    }
+
+    @Test public void liveProgressReachesDynamicAndSettlementStoresOneReportPerEdition() throws Exception {
+        var store = store();
+        var editions = catalog("2026-12\n2026\n");
+        long hours = Duration.ofHours(180).toMillis();
+        var clock = Clock.fixed(NEW_YEAR.minusSeconds(1), ZONE);
+        var service = new ReportService(store.root, clock);
+        try {
+            service.start(ZONE, () -> editions);
+            await(() -> service.collection().locked().size() == 2);
+            long first = Duration.ofHours(12).toMillis();
+            store.append(List.of(listening(1, -first - 2_000, -2_000)));
+            service.refreshProgress();
+            service.prepare(store, clock.millis());
+            await(() -> service.collection().locked().stream()
+                    .allMatch(edition -> edition.attained() == CoverTier.STATIC));
+            store.append(List.of(listening(1, -first - 2_000, -2_000),
+                    listening(2, -hours - 2_000, -first - 2_000)));
+            service.refreshProgress();
+            await(() -> service.due(clock.millis()));
+            service.prepare(store, clock.millis());
+            await(() -> service.collection().locked().stream()
+                    .allMatch(edition -> edition.attained() == CoverTier.DYNAMIC));
+            assertTrue(service.collection().reports().isEmpty());
+            assertTrue(service.collection().unread().isEmpty());
+            long end = NEW_YEAR.toEpochMilli() + PlaybackRecorder.MAX_SAMPLE_GAP;
+            await(() -> service.due(end));
+            service.prepare(store, end);
+            await(() -> service.collection().unread().equals(Set.of("2026-12", "2026")));
+            assertTrue(service.collection().locked().isEmpty());
+            assertEquals(2, service.collection().reports().size());
+            assertTrue(service.collection().reports().stream().allMatch(report -> report.coverTier() == CoverTier.DYNAMIC));
+            assertTrue(service.collection().reports().stream().allMatch(report -> report.listeningMs() == hours));
+        } finally {
+            service.close();
+        }
+
+        // Reopen the same archive with one legacy entry from before dynamic covers existed.
+        var legacy = store.root.resolve("reports/2026-12.report");
+        var data = new Properties();
+        try (var input = Files.newInputStream(legacy)) {
+            data.load(input);
+        }
+        data.setProperty("schema", "1");
+        data.remove("coverTier");
+        try (var output = Files.newOutputStream(legacy)) {
+            data.store(output, null);
+        }
+        var restarted = new ReportService(store.root, Clock.fixed(NEW_YEAR.plusSeconds(15), ZONE));
+        try {
+            restarted.start(ZONE, () -> editions);
+            await(() -> restarted.collection().reports().size() == 2);
+            assertEquals(List.of(CoverTier.STATIC, CoverTier.DYNAMIC),
+                    restarted.collection().reports().stream().map(ListeningReport::coverTier).toList());
         } finally {
             restarted.close();
         }
@@ -182,7 +260,16 @@ public class ReportWorkflowTest {
     }
 
     private static List<ReportEdition> catalog(String value) throws IOException {
-        return ReportEdition.read(new StringReader(value));
+        StringBuilder index = new StringBuilder("echo-reports-v1\n");
+        for (String line : value.lines().toList()) {
+            var fields = line.split("\\t", -1);
+            index.append(fields[0]).append("\tv1\t").append("0".repeat(64));
+            if (fields.length == 2) index.append('\t').append(fields[1]);
+            index.append('\n');
+        }
+        return ReportEdition.read(new StringReader(index.toString())).stream()
+                .map(edition -> ReportEdition.create(edition.id(), edition.release().toString(), null))
+                .toList();
     }
 
     private static WeekStore store() throws IOException {

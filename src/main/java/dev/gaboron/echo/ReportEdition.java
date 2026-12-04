@@ -2,36 +2,25 @@ package dev.gaboron.echo;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.io.Reader;
-import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
-record ReportEdition(String id, LocalDate start, LocalDate end, LocalDateTime release) {
-    static List<ReportEdition> bundled() throws IOException {
-        try (var stream = ReportEdition.class.getResourceAsStream("reports/editions.tsv")) {
-            if (stream == null) throw new IOException("Missing bundled Echo report catalog");
-            return read(new InputStreamReader(stream, StandardCharsets.UTF_8));
-        }
-    }
-
+record ReportEdition(String id, LocalDate start, LocalDate end, LocalDateTime release, ReportRelease resources) {
     static List<ReportEdition> read(Reader source) throws IOException {
         var lines = new BufferedReader(source);
+        if (!"echo-reports-v1".equals(lines.readLine())) throw new IOException("Unsupported Echo report index schema");
         var editions = new LinkedHashMap<String, ReportEdition>();
         for (String line; (line = lines.readLine()) != null;) {
             if (line.isBlank() || line.stripLeading().startsWith("#")) continue;
             try {
                 var fields = line.strip().split("\t", -1);
-                if (fields.length > 2) throw new IllegalArgumentException("Too many fields");
-                String id = fields[0];
-                var start = id.matches("[0-9]{4}") ? Year.parse(id).atDay(1) : YearMonth.parse(id).atDay(1);
-                var end = id.length() == 4 ? start.plusYears(1) : start.plusMonths(1);
-                if (!id.matches("[0-9]{4}(-[0-9]{2})?")) throw new IllegalArgumentException("Invalid period ID");
-                var release = fields.length == 1 ? end.atStartOfDay() : LocalDateTime.parse(fields[1]);
-                if (release.isBefore(end.atStartOfDay())) throw new IllegalArgumentException("Release before period end");
-                if (editions.putIfAbsent(id, new ReportEdition(id, start, end, release)) != null) {
+                if (fields.length < 3 || fields.length > 4) throw new IllegalArgumentException("Invalid index fields");
+                var resources = new ReportRelease(fields[0], fields[1], fields[2]);
+                var edition = create(fields[0], fields.length == 4 ? fields[3] : "", resources);
+                if (editions.putIfAbsent(edition.id(), edition) != null) {
                     throw new IllegalArgumentException("Duplicate period");
                 }
             } catch (IllegalArgumentException | DateTimeException invalid) {
@@ -39,6 +28,15 @@ record ReportEdition(String id, LocalDate start, LocalDate end, LocalDateTime re
             }
         }
         return List.copyOf(editions.values());
+    }
+
+    static ReportEdition create(String id, String releaseTime, ReportRelease resources) {
+        if (!id.matches("[0-9]{4}(-(0[1-9]|1[0-2]))?")) throw new IllegalArgumentException("Invalid period ID");
+        var start = id.length() == 4 ? Year.parse(id).atDay(1) : YearMonth.parse(id).atDay(1);
+        var end = id.length() == 4 ? start.plusYears(1) : start.plusMonths(1);
+        var release = releaseTime.isEmpty() ? end.atStartOfDay() : LocalDateTime.parse(releaseTime);
+        if (release.isBefore(end.atStartOfDay())) throw new IllegalArgumentException("Release before period end");
+        return new ReportEdition(id, start, end, release, resources);
     }
 
     long releaseMillis(ZoneId zone) {
@@ -54,11 +52,18 @@ record ReportEdition(String id, LocalDate start, LocalDate end, LocalDateTime re
         return id.length() == 4;
     }
 
-    int requiredHours() {
+    int staticHours() {
         return yearly() ? 12 : 1;
     }
 
-    long requiredListeningMillis() {
-        return Duration.ofHours(requiredHours()).toMillis();
+    int dynamicHours() {
+        return yearly() ? 180 : 15;
+    }
+
+    CoverTier coverTier(long listeningMs) {
+        long fullHours = TimeUnit.MILLISECONDS.toHours(listeningMs);
+        if (fullHours >= dynamicHours()) return CoverTier.DYNAMIC;
+        if (fullHours >= staticHours()) return CoverTier.STATIC;
+        return CoverTier.NONE;
     }
 }

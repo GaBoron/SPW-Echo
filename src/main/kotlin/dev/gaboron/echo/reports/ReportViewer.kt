@@ -207,7 +207,9 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
                     }
                     .semantics { contentDescription = card.title }
             ) {
-                ReportDeck(card, page, pageTurns, destination.size, currentBounds, viewport) {
+                val playCover = card.dynamic && returning == null && phase == 1f && pageTurns.isEmpty()
+                ReportDeck(card, page, pageTurns, destination.size, currentBounds, viewport,
+                    playCover, returning == null) {
                     if (fullTurn) travel.value * 360f else 0f
                 }
             }
@@ -225,7 +227,7 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
                         turnTo(page - 1, PAGE_TURN_MS)
                     }
                     Spacer(Modifier.width(width + side - arrowSize))
-                    PageArrow(previous = false, enabled = ready && page < card.pages.lastIndex, arrowSize) {
+                    PageArrow(previous = false, enabled = ready && page < card.pages.size, arrowSize) {
                         turnTo(page + 1, PAGE_TURN_MS)
                     }
                 }
@@ -242,12 +244,14 @@ private fun ReportDeck(
     cardSize: Size,
     bounds: () -> Rect,
     viewport: Size,
+    playCover: Boolean,
+    enterBody: Boolean,
     deckAngle: () -> Float
 ) {
     val edgePadding = with(LocalDensity.current) { 12.dp.toPx() }
     Box(Modifier.fillMaxSize()) {
         key(page) {
-            ReportFace(card, page, Modifier, deckAngle)
+            ReportFace(card, page, Modifier, playCover, enterBody, deckAngle)
         }
         for (turn in turns.asReversed()) {
             key(turn) {
@@ -271,7 +275,7 @@ private fun ReportDeck(
                         transformOrigin = TransformOrigin(0.5f, 1f)
                         rotationZ = pose.roll
                     }
-                ReportFace(card, turn.from, fold) { pose.yaw }
+                ReportFace(card, turn.from, fold, playCover = false, enterBody = false) { pose.yaw }
             }
         }
     }
@@ -349,14 +353,31 @@ private fun rotateAbout(point: Offset, pivot: Offset, degrees: Float): Offset {
 }
 
 @Composable
-private fun ReportFace(card: ReportCover, page: Int, fold: Modifier, angle: () -> Float) {
+private fun ReportFace(
+    card: ReportCover,
+    page: Int,
+    fold: Modifier,
+    playCover: Boolean,
+    enterBody: Boolean,
+    angle: () -> Float
+) {
     val shape = SaltTheme.shapes.large
     Box(
         Modifier.fillMaxSize().then(fold).clip(shape).background(SaltTheme.colors.popup)
             .border(1.dp, SaltTheme.colors.stroke, shape)
-            .turnLighting(angle),
-        content = card.pages[page]
-    )
+            .turnLighting(angle)
+    ) {
+        if (page == 0) {
+            card.cover(this, playCover)
+        } else {
+            val opacity = remember { Animatable(if (enterBody) 0f else 1f) }
+            LaunchedEffect(enterBody) {
+                if (enterBody) opacity.animateTo(1f, tween(190))
+                else opacity.snapTo(1f)
+            }
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = opacity.value }, content = card.pages[page - 1])
+        }
+    }
 }
 
 private fun turnArc(phase: Float): Float = sin(PI * phase).toFloat()

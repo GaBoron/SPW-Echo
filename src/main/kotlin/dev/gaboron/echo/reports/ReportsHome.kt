@@ -28,6 +28,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,8 +40,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutBoundsHolder
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layoutBounds
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -58,18 +62,25 @@ import com.moriafly.salt.ui.ItemDivider
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import dev.gaboron.echo.CaptureStatus
+import dev.gaboron.echo.CoverTier
 import dev.gaboron.echo.ListeningReport
+import dev.gaboron.echo.ReportAssets
+import dev.gaboron.echo.ReportRelease
 import dev.gaboron.echo.ReportService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.function.Supplier
+import kotlin.coroutines.resume
 
 internal data class ReportCover(
     val id: String,
     val title: String,
-    val content: ReportPage,
-    val pages: List<ReportPage> = listOf(content),
-    val lockMessage: String? = null
+    val cover: CoverFace,
+    val pages: List<ReportPage> = emptyList(),
+    val lockMessage: String? = null,
+    val dynamic: Boolean = false,
+    val pendingAssets: ReportRelease? = null
 )
 
 internal const val REPORT_CARD_RATIO = 9f / 16f
@@ -101,7 +112,7 @@ internal fun ReportsHome(
     LaunchedEffect(visible, unread, service) {
         if (visible) service.acknowledge(unread)
     }
-    val trackingProgress = visible && collection.locked().any { !it.attained() }
+    val trackingProgress = visible && collection.locked().any { it.needsProgress() }
     LaunchedEffect(trackingProgress, service) {
         while (trackingProgress && isActive) {
             service.refreshProgress()
@@ -112,15 +123,32 @@ internal fun ReportsHome(
     LaunchedEffect(visible) {
         if (!visible) opened = null
     }
-    val (yearlyCovers, monthlyCovers) = remember(collection.reports(), collection.locked()) {
+    val designs = remember(service) { mutableStateMapOf<ReportRelease, ReportEditionDesign>() }
+    val loadedDesigns = designs.toMap()
+    val loadDesign: suspend (ReportRelease) -> Boolean = remember(service) {
+        { release ->
+            val artwork = suspendCancellableCoroutine<ReportAssets?> { continuation ->
+                service.requestAssets(release).whenComplete { assets, _ -> continuation.resume(assets) }
+            }
+            if (artwork != null) designs[release] = ReportEditionDesign(artwork)
+            artwork != null
+        }
+    }
+    val (yearlyCovers, monthlyCovers) = remember(collection, loadedDesigns) {
         val (yearly, monthly) = collection.reports().partition { it.yearly() }
         val (lockedYears, lockedMonths) = collection.locked().partition { it.yearly() }
-        (lockedYears.mapNotNull(::lockedCard) + yearly.map(::reportCard)) to
-            (lockedMonths.mapNotNull(::lockedCard) + monthly.map(::reportCard))
+        fun collected(report: ListeningReport): ReportCover {
+            val release = report.release() ?: collection.releases()[report.id()]
+            return reportCard(report, release, loadedDesigns[release])
+        }
+        (lockedYears.map { lockedCard(it, loadedDesigns[it.release()]) } + yearly.map(::collected)) to
+            (lockedMonths.map { lockedCard(it, loadedDesigns[it.release()]) } + monthly.map(::collected))
     }
     ReportsOverview(
         status, monthlyCovers, yearlyCovers, Modifier.padding(padding),
         openedId = opened?.card?.id,
+        playCoverMotion = visible && opened == null,
+        loadDesign = loadDesign,
         onOpen = { cover, origin -> if (visible && opened == null) opened = OpenedReport(cover, origin) }
     )
     if (visible) {
@@ -132,28 +160,39 @@ internal fun ReportsHome(
 
 private class OpenedReport(val card: ReportCover, val origin: () -> Rect)
 
-private fun lockedCard(edition: ReportService.LockedEdition): ReportCover? {
-    val design = BundledReportDesigns.find(edition.id()) ?: return null
+private fun lockedCard(edition: ReportService.LockedEdition, design: ReportEditionDesign?): ReportCover {
     val start = edition.start()
     val period = if (edition.yearly()) "${start.year}年" else "${start.year}年${start.monthValue}月"
-    val release = if (edition.yearly()) "次年解锁" else "次月解锁"
-    val message = if (edition.attained()) release else "${period}听歌时长达${edition.requiredHours()}小时\n$release"
-    return ReportCover(edition.id(), period, design.cover, lockMessage = message)
+    val release = when {
+        edition.settled() -> "等待发行"
+        edition.yearly() -> "次年解锁"
+        else -> "次月解锁"
+    }
+    val static = if (edition.attained() == CoverTier.NONE) "未达标" else "已达标"
+    val dynamic = if (edition.attained() == CoverTier.DYNAMIC) "已达标" else "未达标"
+    val message = "静态封面 ${edition.staticHours()} 小时 · $static\n" +
+        "动态封面 ${edition.dynamicHours()} 小时 · $dynamic\n$release"
+    return ReportCover(edition.id(), period, design?.cover ?: titleCover(period),
+        lockMessage = message, pendingAssets = edition.release().takeIf { design == null })
 }
 
-private fun reportCard(report: ListeningReport): ReportCover {
+private fun reportCard(report: ListeningReport, release: ReportRelease?, design: ReportEditionDesign?): ReportCover {
     val title = reportTitle(report)
-    val design = BundledReportDesigns.find(report.id())
-    if (design != null) return ReportCover(report.id(), title, design.cover, design.pages(report))
-    val cover: ReportPage = {
-        Text(
-            title,
-            Modifier.align(Alignment.Center).padding(12.dp),
-            style = SaltTheme.textStyles.largeTitle,
-            textAlign = TextAlign.Center
-        )
+    if (design != null) {
+        return ReportCover(report.id(), title, design.cover, design.pages(report),
+            dynamic = report.coverTier() == CoverTier.DYNAMIC)
     }
-    return ReportCover(report.id(), title, cover, listOf(cover, { ReportSummary(report) }))
+    return ReportCover(report.id(), title, titleCover(title), listOf({ ReportSummary(report) }),
+        pendingAssets = release)
+}
+
+private fun titleCover(title: String): CoverFace = {
+    Text(
+        title,
+        Modifier.align(Alignment.Center).padding(12.dp),
+        style = SaltTheme.textStyles.largeTitle,
+        textAlign = TextAlign.Center
+    )
 }
 
 private fun reportTitle(report: ListeningReport): String =
@@ -180,20 +219,23 @@ internal fun ReportsOverview(
     yearly: List<ReportCover>,
     modifier: Modifier = Modifier,
     openedId: String?,
+    playCoverMotion: Boolean,
+    loadDesign: suspend (ReportRelease) -> Boolean,
     onOpen: (ReportCover, () -> Rect) -> Unit
 ) {
+    val viewport = remember { LayoutBoundsHolder() }
     Column(modifier.fillMaxSize()) {
         Box(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            Modifier.weight(1f).fillMaxWidth().layoutBounds(viewport).verticalScroll(rememberScrollState()),
             contentAlignment = Alignment.TopCenter
         ) {
             Column(
                 Modifier.widthIn(max = 1120.dp).fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                ReportSection("月度报告", monthly, openedId, onOpen)
+                ReportSection("月度报告", monthly, openedId, viewport, playCoverMotion, loadDesign, onOpen)
                 ItemDivider()
-                ReportSection("年度报告", yearly, openedId, onOpen)
+                ReportSection("年度报告", yearly, openedId, viewport, playCoverMotion, loadDesign, onOpen)
             }
         }
         CaptureFooter(status)
@@ -205,6 +247,9 @@ private fun ReportSection(
     title: String,
     reports: List<ReportCover>,
     openedId: String?,
+    viewport: LayoutBoundsHolder,
+    playCoverMotion: Boolean,
+    loadDesign: suspend (ReportRelease) -> Boolean,
     onOpen: (ReportCover, () -> Rect) -> Unit
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -228,13 +273,20 @@ private fun ReportSection(
                 )
             }
         } else {
-            ReportShelf(reports, openedId, onOpen)
+            ReportShelf(reports, openedId, viewport, playCoverMotion, loadDesign, onOpen)
         }
     }
 }
 
 @Composable
-private fun ReportShelf(reports: List<ReportCover>, openedId: String?, onOpen: (ReportCover, () -> Rect) -> Unit) {
+private fun ReportShelf(
+    reports: List<ReportCover>,
+    openedId: String?,
+    viewport: LayoutBoundsHolder,
+    playCoverMotion: Boolean,
+    loadDesign: suspend (ReportRelease) -> Boolean,
+    onOpen: (ReportCover, () -> Rect) -> Unit
+) {
     val gap = 16.dp
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns = ((maxWidth + gap) / (148.dp + gap)).toInt().coerceIn(1, 4)
@@ -243,7 +295,8 @@ private fun ReportShelf(reports: List<ReportCover>, openedId: String?, onOpen: (
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     for (report in group) {
                         key(report.id) {
-                            ShelfCard(report, openedId == report.id, Modifier.weight(1f), onOpen)
+                            ShelfCard(report, openedId == report.id, viewport, playCoverMotion, loadDesign,
+                                Modifier.weight(1f), onOpen)
                         }
                     }
                     repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
@@ -257,11 +310,23 @@ private fun ReportShelf(reports: List<ReportCover>, openedId: String?, onOpen: (
 private fun ShelfCard(
     report: ReportCover,
     opened: Boolean,
+    viewport: LayoutBoundsHolder,
+    playCoverMotion: Boolean,
+    loadDesign: suspend (ReportRelease) -> Boolean,
     modifier: Modifier,
     onOpen: (ReportCover, () -> Rect) -> Unit
 ) {
     val shape = SaltTheme.shapes.large
     var bounds by remember { mutableStateOf(Rect.Zero) }
+    var inViewport by remember { mutableStateOf(false) }
+    val observed = Modifier.onVisibilityChanged(minDurationMs = 0L, minFractionVisible = 0.01f, viewportBounds = viewport) {
+        inViewport = it
+    }
+    val load = inViewport && playCoverMotion
+    LaunchedEffect(load, report.pendingAssets) {
+        val release = report.pendingAssets ?: return@LaunchedEffect
+        while (load && isActive && !loadDesign(release)) delay(120_000)
+    }
     val turn = remember { Animatable(0f) }
     var warning by remember { mutableIntStateOf(0) }
     val lockMessage = report.lockMessage
@@ -277,6 +342,7 @@ private fun ShelfCard(
     }
     Box(
         modifier.aspectRatio(REPORT_CARD_RATIO)
+            .then(observed)
             .onGloballyPositioned { bounds = it.boundsInWindow(clipBounds = false) }
             .alpha(if (opened) 0f else 1f)
             .graphicsLayer { rotationZ = if (lockMessage == null) 0f else turn.value }
@@ -291,7 +357,7 @@ private fun ShelfCard(
                 else if (!bounds.isEmpty) onOpen(report) { bounds }
             }
     ) {
-        report.content(this)
+        report.cover(this, report.dynamic && playCoverMotion && inViewport && !opened)
         if (lockMessage != null) {
             BoxWithConstraints(
                 Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.58f)).clearAndSetSemantics {},

@@ -1,6 +1,7 @@
 package dev.gaboron.echo;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
@@ -18,23 +19,33 @@ public final class ReportService {
     private static final long ERROR_RETRY = Duration.ofMinutes(5).toMillis();
     private static final String REPORT_SUFFIX = ".report";
     private static final String MISSED_SUFFIX = ".missed";
+    private static final String READY_SUFFIX = ".ready";
 
-    public record LockedEdition(String id, LocalDate start, int requiredHours, boolean yearly, boolean attained) {}
-
-    public record Collection(List<ListeningReport> reports, Set<String> unread, List<LockedEdition> locked) {
-        static final Collection EMPTY = new Collection(List.of(), Set.of(), List.of());
+    public record LockedEdition(String id, LocalDate start, int staticHours, int dynamicHours, boolean yearly,
+                                CoverTier attained, boolean settled, ReportRelease release) {
+        public boolean needsProgress() {
+            return !settled && attained != CoverTier.DYNAMIC;
+        }
     }
+
+    public record Collection(List<ListeningReport> reports, Set<String> unread, List<LockedEdition> locked,
+                             Map<String, ReportRelease> releases) {
+        static final Collection EMPTY = new Collection(List.of(), Set.of(), List.of(), Map.of());
+    }
+
+    private record Saved(ListeningReport report, long releaseAt) {}
 
     private final Path directory;
     private final Clock clock;
+    private final ReportResources resources;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().daemon().name("echo-reports").factory());
     private final Map<String, ListeningReport> published = new HashMap<>();
     private final Set<String> archived = new HashSet<>();
     private final Set<String> unread = new HashSet<>();
-    private final Set<String> attained = new HashSet<>();
-    private final Map<String, ListeningReport> settled = new HashMap<>();
-    private final Map<String, List<WeekStore.CommittedFile>> progressFiles = new HashMap<>();
+    private final Map<String, CoverTier> progress = new HashMap<>();
+    private final Map<String, Saved> settled = new HashMap<>();
+    private final Map<String, ReportProgress> progressReaders = new HashMap<>();
     private final Map<String, Long> retry = new HashMap<>();
     private final AtomicBoolean progressRequested = new AtomicBoolean();
     private volatile Collection collection = Collection.EMPTY;
@@ -43,22 +54,40 @@ public final class ReportService {
     private List<ReportEdition> editions = List.of();
 
     ReportService(Path root, Clock clock) {
+        this(root, clock, new ReportResources(root));
+    }
+
+    ReportService(Path root, Clock clock, ReportResources resources) {
         directory = root.resolve("reports");
         this.clock = clock;
+        this.resources = resources;
     }
 
     public Collection collection() {
         return collection;
     }
 
+    public CompletableFuture<ReportAssets> requestAssets(ReportRelease release) {
+        var request = resources.request(release);
+        request.thenAccept(assets -> submit(() -> pinLegacy(release)));
+        return request;
+    }
+
     public void refreshProgress() {
-        if (collection.locked().stream().anyMatch(edition -> !edition.attained())) {
+        if (collection.locked().stream().anyMatch(LockedEdition::needsProgress)) {
             progressRequested.set(true);
         }
     }
 
     void start(ZoneId zone) {
-        start(zone, ReportEdition::bundled);
+        submit(() -> {
+            loadCollection();
+            updateShelf(zone, clock.millis());
+        });
+        resources.followIndex(latest -> submit(() -> {
+            editions = latest;
+            updateShelf(zone, clock.millis());
+        }));
     }
 
     interface Catalog {
@@ -89,9 +118,10 @@ public final class ReportService {
             var files = store.committedFiles();
             submit(() -> {
                 try {
+                    for (var ready : List.copyOf(settled.values())) publishIfReady(ready, store.calendarZone, time);
                     for (var edition : editions) {
                         if (Thread.currentThread().isInterrupted()) return;
-                        if (archived.contains(edition.id())) continue;
+                        if (archived.contains(edition.id()) || settled.containsKey(edition.id())) continue;
                         if (eligibleAt(edition, store.calendarZone, time) <= time) {
                             settle(edition, store, files, time);
                         } else if (refresh && inProgress(edition, store.calendarZone, time)) {
@@ -133,6 +163,7 @@ public final class ReportService {
     }
 
     void close() {
+        resources.close();
         worker.shutdownNow();
         worker.close();
     }
@@ -151,15 +182,27 @@ public final class ReportService {
         for (var edition : editions) {
             if (archived.contains(edition.id())) continue;
             var id = edition.id();
-            next = Math.min(next, eligibleAt(edition, zone, time));
-            if (inProgress(edition, zone, time) || settled.containsKey(id)) {
-                locked.add(new LockedEdition(id, edition.start(), edition.requiredHours(), edition.yearly(),
-                        attained.contains(id) || settled.containsKey(id)));
+            var ready = settled.get(id);
+            if (ready == null) {
+                next = Math.min(next, eligibleAt(edition, zone, time));
+                if (inProgress(edition, zone, time)) {
+                    locked.add(locked(edition, progress.getOrDefault(id, CoverTier.NONE), false));
+                }
             }
+        }
+        for (var ready : settled.values()) {
+            var report = ready.report();
+            next = Math.min(next, Math.max(ready.releaseAt(), retry.getOrDefault(report.id(), Long.MIN_VALUE)));
+            locked.add(locked(ReportEdition.create(report.id(), "", report.release()), report.coverTier(), true));
         }
         locked.sort(Comparator.comparing(LockedEdition::start).reversed());
         publishCollection(List.copyOf(locked));
         nextCheck = next;
+    }
+
+    private static LockedEdition locked(ReportEdition edition, CoverTier attained, boolean settled) {
+        return new LockedEdition(edition.id(), edition.start(), edition.staticHours(), edition.dynamicHours(),
+                edition.yearly(), attained, settled, edition.resources());
     }
 
     private static long startsAt(ReportEdition edition, ZoneId zone) {
@@ -173,51 +216,47 @@ public final class ReportService {
     private long eligibleAt(ReportEdition edition, ZoneId zone, long time) {
         long start = startsAt(edition, zone);
         if (time < start) return start;
-        long due = settled.containsKey(edition.id()) ? edition.releaseMillis(zone) : edition.settlementMillis(zone);
-        return Math.max(due, retry.getOrDefault(edition.id(), Long.MIN_VALUE));
+        return Math.max(edition.settlementMillis(zone), retry.getOrDefault(edition.id(), Long.MIN_VALUE));
     }
 
     private void updateProgress(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files) {
         var id = edition.id();
-        if (attained.contains(id) || files.equals(progressFiles.get(id))) return;
+        if (progress.get(id) == CoverTier.DYNAMIC) return;
+        var relevant = editionFiles(edition, store, files);
+        var reader = progressReaders.get(id);
+        if (reader == null || !reader.stillValid(relevant)) {
+            reader = new ReportProgress(edition, store.calendarZone);
+            progressReaders.put(id, reader);
+        }
         try {
-            if (scan(edition, store, files, true) != null) {
-                attained.add(id);
-                progressFiles.remove(id);
-            } else {
-                progressFiles.put(id, files);
-            }
+            var tier = reader.read(relevant);
+            progress.put(id, tier);
+            if (tier == CoverTier.DYNAMIC) progressReaders.remove(id);
         } catch (IOException | RuntimeException failure) {
-            LOG.log(System.Logger.Level.WARNING, "Could not check Echo listening progress for " + id, failure);
+            progressReaders.remove(id);
+            if (!Thread.currentThread().isInterrupted()) {
+                LOG.log(System.Logger.Level.WARNING, "Could not check Echo listening progress for " + id, failure);
+            }
         }
     }
 
     private void settle(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files, long time) {
         var id = edition.id();
         try {
-            var report = settled.get(id);
-            if (report == null) {
-                report = scan(edition, store, files, false);
-                if (Thread.currentThread().isInterrupted()) return;
-                if (report == null) {
-                    markMissed(id);
-                    finish(id);
-                    return;
-                }
-                settled.put(id, report);
-                attained.remove(id);
-                progressFiles.remove(id);
-            }
-            if (time < edition.releaseMillis(store.calendarZone)) {
-                retry.remove(id);
+            var history = scan(edition, store, editionFiles(edition, store, files));
+            if (Thread.currentThread().isInterrupted()) return;
+            if (history.tier() == CoverTier.NONE) {
+                markMissed(id);
+                finish(id);
                 return;
             }
-            save(report);
-            published.put(id, report);
-            if (!Files.isRegularFile(directory.resolve(id + ".seen"), LinkOption.NOFOLLOW_LINKS)) {
-                unread.add(id);
-            }
-            finish(id);
+            var ready = new Saved(history.stats().finish(clock.instant(), history.damage()), edition.releaseMillis(store.calendarZone));
+            save(ready, READY_SUFFIX);
+            settled.put(id, ready);
+            progress.remove(id);
+            progressReaders.remove(id);
+            retry.remove(id);
+            publishIfReady(ready, store.calendarZone, time);
         } catch (IOException | RuntimeException failure) {
             if (Thread.currentThread().isInterrupted()) return;
             retry.put(id, time + ERROR_RETRY);
@@ -225,24 +264,76 @@ public final class ReportService {
         }
     }
 
-    private ListeningReport scan(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files,
-                                 boolean onlyMinimum) throws IOException {
-        var stats = new ReportStatistics(edition, store.calendarZone);
+    private void publishIfReady(Saved ready, ZoneId zone, long time) {
+        var report = ready.report();
+        var id = report.id();
+        if (time < Math.max(ready.releaseAt(), retry.getOrDefault(id, Long.MIN_VALUE))) return;
+        var release = report.release();
+        if (release != null && resources.verified(release) == null) {
+            retry.put(id, time + ERROR_RETRY);
+            resources.request(release).thenAccept(ignored -> submit(() -> {
+                if (settled.get(id) != ready) return;
+                retry.remove(id);
+                long now = Math.max(time, clock.millis());
+                publishIfReady(ready, zone, now);
+                updateShelf(zone, now);
+            }));
+            return;
+        }
+        try {
+            Files.move(directory.resolve(id + READY_SUFFIX), directory.resolve(id + REPORT_SUFFIX),
+                    StandardCopyOption.ATOMIC_MOVE);
+            published.put(id, report);
+            if (!Files.isRegularFile(directory.resolve(id + ".seen"), LinkOption.NOFOLLOW_LINKS)) unread.add(id);
+            finish(id);
+        } catch (IOException failure) {
+            retry.put(id, time + ERROR_RETRY);
+            LOG.log(System.Logger.Level.WARNING, "Could not publish Echo report " + id, failure);
+        }
+    }
+
+    private void pinLegacy(ReportRelease release) {
+        var report = published.get(release.id());
+        if (report == null || report.release() != null) return;
+        var pinned = new ListeningReport(report.id(), report.start(), report.end(), report.calendarZone(), report.generatedAt(),
+                report.listeningMs(), report.playerActivityMs(), report.playsStarted(), report.activeDays(),
+                report.tracksHeard(), report.damagedFrames(), report.coverTier(), release);
+        try {
+            save(new Saved(pinned, 0), REPORT_SUFFIX);
+            published.put(report.id(), pinned);
+            publishCollection(collection.locked());
+        } catch (IOException failure) {
+            LOG.log(System.Logger.Level.WARNING, "Could not pin legacy Echo report " + report.id(), failure);
+        }
+    }
+
+    private static List<WeekStore.CommittedFile> editionFiles(ReportEdition edition, WeekStore store,
+                                                              List<WeekStore.CommittedFile> files) {
         var start = store.week(startsAt(edition, store.calendarZone));
         var end = store.week(edition.end().atStartOfDay(store.calendarZone).toInstant().toEpochMilli());
+        return files.stream().filter(file -> {
+            var week = LocalDate.parse(file.path().getFileName().toString().substring(0, 10));
+            return !week.isBefore(start) && !week.isAfter(end);
+        }).toList();
+    }
+
+    private record History(ReportStatistics stats, int damage) {
+        CoverTier tier() {
+            return stats.coverTier();
+        }
+    }
+
+    private static History scan(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files) throws IOException {
+        var stats = new ReportStatistics(edition, store.calendarZone);
         var seen = new HashSet<String>();
         int[] damage = {0};
         for (var file : files) {
-            if (Thread.currentThread().isInterrupted()) return null;
-            var week = LocalDate.parse(file.path().getFileName().toString().substring(0, 10));
-            if (week.isBefore(start) || week.isAfter(end)) continue;
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
             WeekStore.read(file, event -> {
-                if (onlyMinimum && (stats.reachedMinimum() || !event.type().equals("play.interval"))) return;
                 if (event.type().startsWith("play.") && seen.add(event.id())) stats.accept(event);
             }, ignored -> damage[0]++);
-            if (onlyMinimum && stats.reachedMinimum()) break;
         }
-        return stats.reachedMinimum() ? stats.finish(clock.instant(), damage[0]) : null;
+        return new History(stats, damage[0]);
     }
 
     private void markMissed(String id) throws IOException {
@@ -258,29 +349,39 @@ public final class ReportService {
     private void finish(String id) {
         archived.add(id);
         retry.remove(id);
-        attained.remove(id);
+        progress.remove(id);
         settled.remove(id);
-        progressFiles.remove(id);
+        progressReaders.remove(id);
     }
 
     private void publishCollection(List<LockedEdition> locked) {
         var sorted = published.values().stream()
                 .sorted(Comparator.comparing(ListeningReport::start).reversed().thenComparing(ListeningReport::id))
                 .toList();
-        collection = new Collection(sorted, Set.copyOf(unread), locked);
+        var releases = new HashMap<String, ReportRelease>();
+        for (var edition : editions) {
+            if (edition.resources() != null) releases.put(edition.id(), edition.resources());
+        }
+        collection = new Collection(sorted, Set.copyOf(unread), locked, Map.copyOf(releases));
     }
 
     private void loadCollection() {
         try (var files = Files.list(directory)) {
-            for (var file : files.filter(path -> path.getFileName().toString().matches("[0-9]{4}(-[0-9]{2})?\\.(report|missed)"))
+            for (var file : files.filter(path -> path.getFileName().toString().matches("[0-9]{4}(-[0-9]{2})?\\.(report|missed|ready)"))
                     .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList()) {
                 var name = file.getFileName().toString();
                 var id = name.substring(0, name.lastIndexOf('.'));
-                archived.add(id);
+                boolean ready = name.endsWith(READY_SUFFIX);
+                if (!ready) archived.add(id);
                 if (name.endsWith(MISSED_SUFFIX)) continue;
                 try {
-                    published.put(id, read(file, id));
-                    if (!Files.isRegularFile(directory.resolve(id + ".seen"), LinkOption.NOFOLLOW_LINKS)) unread.add(id);
+                    var report = read(file, id);
+                    if (ready) {
+                        settled.put(id, report);
+                    } else {
+                        published.put(id, report.report());
+                        if (!Files.isRegularFile(directory.resolve(id + ".seen"), LinkOption.NOFOLLOW_LINKS)) unread.add(id);
+                    }
                 } catch (IOException | RuntimeException failure) {
                     LOG.log(System.Logger.Level.WARNING, "Could not read Echo report " + file, failure);
                 }
@@ -293,9 +394,16 @@ public final class ReportService {
         }
     }
 
-    private void save(ListeningReport report) throws IOException {
+    private void save(Saved snapshot, String suffix) throws IOException {
+        var report = snapshot.report();
         var data = new Properties();
-        data.setProperty("schema", "1");
+        data.setProperty("schema", "3");
+        data.setProperty("coverTier", report.coverTier().name());
+        data.setProperty("releaseAt", Long.toString(snapshot.releaseAt()));
+        if (report.release() != null) {
+            data.setProperty("resourceVersion", report.release().version());
+            data.setProperty("resourceSha256", report.release().sha256());
+        }
         data.setProperty("start", report.start().toString());
         data.setProperty("end", report.end().toString());
         data.setProperty("zone", report.calendarZone().getId());
@@ -312,20 +420,30 @@ public final class ReportService {
             data.store(Channels.newOutputStream(channel), null);
             channel.force(true);
         }
-        Files.move(pending, directory.resolve(report.id() + REPORT_SUFFIX),
+        Files.move(pending, directory.resolve(report.id() + suffix),
                 StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    private static ListeningReport read(Path file, String id) throws IOException {
+    private static Saved read(Path file, String id) throws IOException {
         var data = new Properties();
         try (var in = Files.newInputStream(file)) {
             data.load(in);
         }
-        if (!"1".equals(data.getProperty("schema"))) throw new IOException("Unsupported Echo report schema");
-        return new ListeningReport(id, LocalDate.parse(data.getProperty("start")), LocalDate.parse(data.getProperty("end")),
+        var tier = switch (data.getProperty("schema", "")) {
+            case "1" -> CoverTier.STATIC;
+            case "2", "3" -> CoverTier.valueOf(data.getProperty("coverTier", ""));
+            default -> throw new IOException("Unsupported Echo report schema");
+        };
+        if (tier == CoverTier.NONE) throw new IOException("Uncollectible Echo report");
+        var resource = data.containsKey("resourceVersion")
+                ? new ReportRelease(id, data.getProperty("resourceVersion"), data.getProperty("resourceSha256", "")) : null;
+        var report = new ListeningReport(id, LocalDate.parse(data.getProperty("start")), LocalDate.parse(data.getProperty("end")),
                 ZoneId.of(data.getProperty("zone")), Instant.parse(data.getProperty("generatedAt")),
                 Long.parseLong(data.getProperty("listeningMs")), Long.parseLong(data.getProperty("playerActivityMs")),
                 Long.parseLong(data.getProperty("playsStarted")), Integer.parseInt(data.getProperty("activeDays")),
-                Integer.parseInt(data.getProperty("tracksHeard")), Integer.parseInt(data.getProperty("damagedFrames")));
+                Integer.parseInt(data.getProperty("tracksHeard")), Integer.parseInt(data.getProperty("damagedFrames")), tier, resource);
+        var defaultTime = report.end().atStartOfDay(report.calendarZone()).toInstant().toEpochMilli()
+                + PlaybackRecorder.MAX_SAMPLE_GAP;
+        return new Saved(report, Long.parseLong(data.getProperty("releaseAt", Long.toString(defaultTime))));
     }
 }
