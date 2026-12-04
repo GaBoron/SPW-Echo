@@ -12,18 +12,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.CompositionLocal
 import androidx.compose.runtime.currentComposer
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.moriafly.salt.ui.Icon
-import com.moriafly.salt.ui.SaltTheme
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.hook.HookHandle
+import org.jetbrains.compose.resources.decodeToSvgPainter
 import java.lang.reflect.Method
 
 class EchoSidebar private constructor(private val host: SidebarBindings) : AutoCloseable {
@@ -53,12 +52,20 @@ class EchoSidebar private constructor(private val host: SidebarBindings) : AutoC
             }
         }
         val icon: @Composable BoxScope.() -> Unit = {
-            Icon(
-                imageVector = EchoMark,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = SaltTheme.colors.text
-            )
+            val density = LocalDensity.current
+            val mark = remember(density) {
+                EchoSidebar::class.java.getResourceAsStream("echo-sidebar.svg")?.use {
+                    it.readBytes().decodeToSvgPainter(density)
+                }
+            }
+            if (mark != null) {
+                Icon(
+                    painter = mark,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = Color.Unspecified
+                )
+            }
         }
         host.row("Echo", selected, click, icon, currentComposer)
     }
@@ -141,28 +148,3 @@ internal class SidebarBindings(loader: ClassLoader) {
         layout.invoke(null, title, selected, null, false, interaction, null, null, icon, composer, 0, nativeDefaults)
     }
 }
-
-private val EchoMark = ImageVector.Builder("Echo", 20.dp, 20.dp, 20f, 20f).apply {
-    path(fill = SolidColor(Color.Black)) {
-        moveTo(3f, 8f)
-        horizontalLineTo(5f)
-        verticalLineTo(12f)
-        horizontalLineTo(3f)
-        close()
-        moveTo(7f, 4f)
-        horizontalLineTo(9f)
-        verticalLineTo(16f)
-        horizontalLineTo(7f)
-        close()
-        moveTo(11f, 6f)
-        horizontalLineTo(13f)
-        verticalLineTo(14f)
-        horizontalLineTo(11f)
-        close()
-        moveTo(15f, 8f)
-        horizontalLineTo(17f)
-        verticalLineTo(12f)
-        horizontalLineTo(15f)
-        close()
-    }
-}.build()

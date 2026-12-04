@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Echo</title>
+  <defs>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="7" y1="5" x2="57" y2="63">
+      <stop stop-color="#1b4746"/>
+      <stop offset=".34" stop-color="#0a2024"/>
+      <stop offset=".67" stop-color="#061919"/>
+      <stop offset="1" stop-color="#103534"/>
+    </linearGradient>
+    <radialGradient id="topLight" gradientUnits="userSpaceOnUse" cx="49" cy="9" r="25">
+      <stop stop-color="#14dd89" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#14dd89" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lowLight" gradientUnits="userSpaceOnUse" cx="15" cy="56" r="25">
+      <stop stop-color="#1de285" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#1de285" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="20" y1="2" x2="46" y2="61">
+      <stop stop-color="#a0f9e4"/>
+      <stop offset=".28" stop-color="#338a77"/>
+      <stop offset=".68" stop-color="#19776b"/>
+      <stop offset="1" stop-color="#6ce6ae"/>
+    </linearGradient>
+    <linearGradient id="waves" gradientUnits="userSpaceOnUse" x1="16" y1="29" x2="56" y2="36">
+      <stop stop-color="#098068" stop-opacity=".18"/>
+      <stop offset=".46" stop-color="#0bac78" stop-opacity=".32"/>
+      <stop offset=".76" stop-color="#32e1a5"/>
+      <stop offset="1" stop-color="#a2ffd1"/>
+    </linearGradient>
+    <linearGradient id="letter" gradientUnits="userSpaceOnUse" x1="17" y1="39" x2="38" y2="25">
+      <stop stop-color="#1ce0a4"/>
+      <stop offset=".53" stop-color="#73ffc1"/>
+      <stop offset="1" stop-color="#e4ffb4"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#tile)"/>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#topLight)"/>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#lowLight)"/>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="none" stroke="url(#rim)" stroke-width="1.2"/>
+  <path d="M8 36C15 25 31 15 44 12c9-2 13 4 13 13 0 14-11 27-27 29-10 2-18 0-22-5C5 46 5 41 8 36Z"
+        fill="#061b1d"/>
+  <g fill="none" stroke="url(#waves)" stroke-linecap="round">
+    <path d="M13 31c8-9 20-17 31-19 9-2 13 4 13 13 0 14-11 27-27 29-10 2-18 0-22-5"
+          stroke-width="1.9"/>
+    <path d="M28 15c12-2 23 5 23 16 0 10-8 18-20 20" stroke-width="2.25"/>
+    <path d="M32 20c7 0 13 5 13 13 0 6-5 11-12 13" stroke-width="2.3"/>
+  </g>
+  <path d="M29 20h13c-.8 3.4-3.1 5.7-6.6 5.7h-6.5c-.9 0-1.6.5-2 1.3l-1.1 3.3h12.1c-.9 3.1-3.1 5.3-6.3 5.3h-7.6l-1.6 4.5H39c-1 3.5-3.7 5.9-7.1 5.9H12l6.4-18.2C20 23.2 24 20 29 20Z"
+        fill="#061d1c" stroke="#061d1c" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M29 20h13c-.8 3.4-3.1 5.7-6.6 5.7h-6.5c-.9 0-1.6.5-2 1.3l-1.1 3.3h12.1c-.9 3.1-3.1 5.3-6.3 5.3h-7.6l-1.6 4.5H39c-1 3.5-3.7 5.9-7.1 5.9H12l6.4-18.2C20 23.2 24 20 29 20Z"
+        fill="url(#letter)"/>
+</svg>

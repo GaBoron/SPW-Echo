@@ -13,6 +13,7 @@ kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_25) }
 
 dependencies {
     compileOnly("org.jetbrains.compose.desktop:desktop:1.13.0-rc01")
+    compileOnly("org.jetbrains.compose.components:components-resources-desktop:1.12.2") { isTransitive = false }
     compileOnly("io.github.moriafly:salt-ui:3.1.0-alpha02")
     compileOnly("com.github.Moriafly.spw-workshop-api:spw-workshop-api:0.1.0-dev24") { isTransitive = false }
     compileOnly("org.pf4j:pf4j:3.12.0")
