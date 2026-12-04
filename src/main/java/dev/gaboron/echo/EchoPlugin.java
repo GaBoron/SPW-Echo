@@ -2,8 +2,8 @@ package dev.gaboron.echo;
 
 import com.xuncorp.spw.workshop.api.*;
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem;
+import dev.gaboron.echo.sidebar.EchoSidebar;
 
-import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -14,6 +14,7 @@ public final class EchoPlugin extends SpwPlugin {
     private static CompletableFuture<Void> previousStop = CompletableFuture.completedFuture(null);
     private EchoRuntime runtime;
     private Thread shutdownHook;
+    private EchoSidebar sidebar;
 
     public EchoPlugin(PluginContext context) {
         super(context);
@@ -65,6 +66,7 @@ public final class EchoPlugin extends SpwPlugin {
                 }
             }, "echo-shutdown");
             Runtime.getRuntime().addShutdownHook(shutdownHook);
+            sidebar = EchoSidebar.install(context.getSpwVersion());
         }
     }
 
@@ -72,6 +74,10 @@ public final class EchoPlugin extends SpwPlugin {
     public void stop() {
         synchronized (EchoPlugin.class) {
             if (runtime == null) return;
+            if (sidebar != null) {
+                sidebar.close();
+                sidebar = null;
+            }
             if (active == runtime) active = null;
             previousStop = CompletableFuture.allOf(previousStop.handle((ignored, error) -> null), runtime.stop());
             runtime = null;

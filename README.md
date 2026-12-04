@@ -8,6 +8,8 @@ Echo 是 SPW 1.20.0 的本地听歌记录插件，供以后生成月报、年报
 
 使用 JDK 25，在 Git Bash 中运行 `./gradlew test plugin cliJar`。在 SPW 创意工坊本地导入 `build/libs/spw-echo-0.1.0.spmod` 并启用。开始和停止时间对应 Echo 的采集会话，启用时处于播放中的歌曲可从当前状态开始记录。
 
+授予 SPW 的类转换权限后，主侧栏的「设置」下方会出现「Echo」，点击可进入原生「模组管理」。这项权限用于接入侧栏。
+
 ## 查询与维护
 
 Windows 默认数据目录是 `%LOCALAPPDATA%\SPW Echo`。命令行也支持通过 `--data DIRECTORY` 指定其他数据目录，例如用于检查备份。以北京时间 2026 年 12 月为例，起止时间换算成 UTC 后可导出原始事件。

@@ -1,17 +1,25 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     java
+    kotlin("jvm") version "2.4.20"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.20"
     id("com.xuncorp.spw.workshop") version "0.1.0-dev24"
 }
 
 version = "0.1.0"
 java { toolchain { languageVersion.set(JavaLanguageVersion.of(25)) } }
+kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_25) }
 
 dependencies {
+    compileOnly("org.jetbrains.compose.desktop:desktop:1.13.0-rc01")
+    compileOnly("io.github.moriafly:salt-ui:3.1.0-alpha02")
     compileOnly("com.github.Moriafly.spw-workshop-api:spw-workshop-api:0.1.0-dev24") { isTransitive = false }
     compileOnly("org.pf4j:pf4j:3.12.0")
     compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.4.20")
     testImplementation("junit:junit:4.13.2")
 }
+configurations.runtimeClasspath { exclude(group = "org.jetbrains.kotlin") }
 
 sourceSets.test { java.setSrcDirs(listOf("test/java")) }
 tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8" }
@@ -26,7 +34,10 @@ spmod {
     PluginProvider = "GaBoron"
     PluginVersion = project.version.toString()
     PluginDescription = "SPW 本地听歌记录"
-    PluginPermissions = listOf(com.xuncorp.spw.workshop.gradle.PluginPermission.LIBRARY_READ)
+    PluginPermissions = listOf(
+        com.xuncorp.spw.workshop.gradle.PluginPermission.LIBRARY_READ,
+        com.xuncorp.spw.workshop.gradle.PluginPermission.CLASS_TRANSFORM
+    )
 }
 
 tasks.named<Zip>("plugin") {
@@ -40,6 +51,6 @@ tasks.register<Jar>("cliJar") {
     description = "Build the standalone Echo history CLI"
     archiveBaseName.set("spw-echo-cli")
     from(sourceSets.main.get().output)
-    exclude("**/EchoPlugin*.class", "**/EchoExtension.class", "META-INF/extensions.idx")
+    exclude("**/EchoPlugin*.class", "**/EchoExtension.class", "**/sidebar/**", "META-INF/extensions.idx")
     manifest.attributes["Main-Class"] = "dev.gaboron.echo.EchoCli"
 }

@@ -1,6 +1,6 @@
 # Echo 后端与采集能力
 
-目标契约为 SPW 1.20.0 / Workshop API 0.1.0-dev24。依据公开的 `WorkshopApi`、`PlaybackExtensionPoint`、示例工程，以及本机 1.20.0 宿主的 `PlaybackService`、`ListenRecorder`、`Track`、`Listen`、`Artist`、`Playlist` 类型签名和部分回调字节码。SPW 的公共仓库提供文档，应用完整源码未公开。宿主内部的队列状态、播放请求、原生听歌记录、错误回调、设备与音频规格没有相应的稳定 Workshop 读取接口。当前实现仅调用 Workshop 公共契约。 [SPW 仓库](https://github.com/Moriafly/SPW) · [Workshop API dev24](https://github.com/Moriafly/spw-workshop-api/tree/0.1.0-dev24)
+目标契约为 SPW 1.20.0 / Workshop API 0.1.0-dev24。依据公开的 `WorkshopApi`、`PlaybackExtensionPoint`、示例工程，以及本机 1.20.0 宿主的 `PlaybackService`、`ListenRecorder`、`Track`、`Listen`、`Artist`、`Playlist` 类型签名和部分回调字节码。SPW 的公共仓库提供文档，应用完整源码未公开。宿主内部的队列状态、播放请求、原生听歌记录、错误回调、设备与音频规格没有相应的稳定 Workshop 读取接口。数据采集只调用 Workshop 公共接口。 [SPW 仓库](https://github.com/Moriafly/SPW) · [Workshop API dev24](https://github.com/Moriafly/spw-workshop-api/tree/0.1.0-dev24)
 
 表中的“准确”描述 API 确实交付的值或 Echo 自己产生的记录。“有限”表示原始信号可用，但语义、精度或覆盖有边界。“未开放”表示 dev24 没有适合持续采集的接口，即使宿主内部可能有对应数据。
 
