@@ -2,13 +2,22 @@
 
 package dev.gaboron.echo.sidebar
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.currentComposer
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.screen.BasicScreenDefaults
 import com.moriafly.salt.ui.screen.BasicScreenStyle
+import dev.gaboron.echo.CaptureStatus
+import dev.gaboron.echo.reports.ReportsHome
+import java.util.function.Supplier
 
 /** Owns just Echo's instance of the host's serializable mod route. */
 internal class ReportNavigation(
@@ -23,23 +32,15 @@ internal class ReportNavigation(
     private val route = routeConstructor.newInstance("$pluginId/reports")
     private val navigate = navigatorType.getMethod("navigate", routeType)
     private val replace = navigatorType.getMethod("replace", routeType)
+    private val back = navigatorType.getMethod("back")
     private val backStack = navigatorType.getMethod("getNavBackStack")
-
-    private val entryProvider = loader.loadClass("androidx.navigation3.runtime.EntryProviderScope")
-    val entryFactory = entryProvider.getDeclaredMethod("build\$lambda\$0", entryProvider, Any::class.java)
-    private val entry = loader.loadClass("androidx.navigation3.runtime.NavEntry")
-    private val entryWithContent = entry.getConstructor(
-        entry, Function3::class.java
-    )
     private val hostScreen = loader.loadClass("androidx.compose.ui.\u0169").getMethod(
         "\u037f", Modifier::class.java, Function2::class.java, String::class.java, String::class.java,
         Function2::class.java, Function4::class.java, BasicScreenStyle::class.java, Function4::class.java,
         Composer::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
     )
 
-    fun owns(key: Any?): Boolean = route == key || legacyRoute == key
-
-    fun isOpen(navigator: Any): Boolean = owns(currentRoute(navigator))
+    fun isOpen(navigator: Any): Boolean = currentRoute(navigator).let { it == route || it == legacyRoute }
 
     fun open(navigator: Any) {
         val current = currentRoute(navigator)
@@ -52,14 +53,28 @@ internal class ReportNavigation(
 
     private fun currentRoute(navigator: Any): Any? = (backStack.invoke(navigator) as List<*>).lastOrNull()
 
-    // The registry skips replacing a Composable call with default arguments. Bind content at entry creation instead.
-    fun withContent(original: Any, content: @Composable (Any) -> Unit): Any =
-        entryWithContent.newInstance(original, content)
-
     @Composable
-    fun Screen(content: @Composable BoxScope.(PaddingValues) -> Unit) {
-        // Preserve the host's back button, player insets, and screen material.
-        val hostDefaults = 0b01111011
-        hostScreen.invoke(null, null, null, "Echo", null, null, null, null, content, currentComposer, 0, hostDefaults)
+    fun Screen(navigator: Any, captureStatus: Supplier<CaptureStatus>) {
+        // The host may retain its default configuration entry. Draw Echo in the same main viewport
+        // from the navigation composition, leaving the real back stack and player chrome in place.
+        Box(
+            Modifier.fillMaxSize().background(SaltTheme.colors.background.copy(alpha = 1f))
+                .pointerInput(Unit) {
+                    // Keep clicks in empty areas from hitting the host content underneath.
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent()
+                    }
+                }
+        ) {
+            val action: @Composable () -> Unit = {
+                BasicScreenDefaults.BackButton(onBack = { if (isOpen(navigator)) back.invoke(navigator) })
+            }
+            val content: @Composable BoxScope.(PaddingValues) -> Unit = { padding ->
+                ReportsHome(captureStatus, padding)
+            }
+            // Supply our own back action because this layer is composed outside the host route.
+            val hostDefaults = 0b01111001
+            hostScreen.invoke(null, null, action, "Echo", null, null, null, null, content, currentComposer, 0, hostDefaults)
+        }
     }
 }

@@ -26,10 +26,7 @@ import com.moriafly.salt.ui.Icon
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.hook.HookHandle
-import com.xuncorp.spw.workshop.api.hook.MethodHook
-import com.xuncorp.spw.workshop.api.hook.MethodHookParam
 import dev.gaboron.echo.CaptureStatus
-import dev.gaboron.echo.reports.ReportsHome
 import org.jetbrains.compose.resources.decodeToSvgPainter
 import java.lang.reflect.Method
 import java.nio.file.Path
@@ -40,36 +37,23 @@ class EchoSidebar private constructor(
     private val privacy: PrivacyNotice,
     private val captureStatus: Supplier<CaptureStatus>
 ) : AutoCloseable {
-    private val registrations = ArrayList<HookHandle>(3)
+    private val registrations = ArrayList<HookHandle>(2)
     private var opening by mutableStateOf<Opening?>(null)
+    private var reportNavigator by mutableStateOf<Any?>(null)
     @Volatile private var closed = false
 
     private fun register() {
         val reports = host.reports
-        val page: @Composable (Any) -> Unit = {
-            reports.Screen { padding ->
-                ReportsHome(captureStatus, padding)
-            }
-        }
-        val factory = reports.entryFactory
-        registrations += WorkshopApi.hookRegistrar.hookMethod(
-            className = factory.declaringClass.name,
-            methodName = factory.name,
-            parameterTypes = factory.parameterTypes.map { it.name },
-            callback = object : MethodHook() {
-                override fun after(call: MethodHookParam) {
-                    if (closed || call.throwable != null || !reports.owns(call.args.getOrNull(1))) return
-                    val original = call.result ?: return
-                    call.setResult(reports.withContent(original, page))
-                }
-            }
-        )
         registrations += WorkshopApi.hookRegistrar.afterComposable(
             className = host.navigationView.declaringClass.name,
             methodName = host.navigationView.name,
             inClass = host.navigationShell.name,
             parameterTypes = emptyList()
         ) {
+            val navigator = reportNavigator
+            if (!closed && navigator != null && reports.isOpen(navigator)) {
+                reports.Screen(navigator, captureStatus)
+            }
             val request = opening
             if (!closed && request != null) {
                 key(request) {
@@ -80,6 +64,7 @@ class EchoSidebar private constructor(
                             if (!closed && opening === request) {
                                 opening = null
                                 reports.open(request.navigator)
+                                reportNavigator = request.navigator
                             }
                         }
                     )
@@ -127,6 +112,7 @@ class EchoSidebar private constructor(
     override fun close() {
         closed = true
         opening = null
+        reportNavigator = null
         for (handle in registrations.asReversed()) {
             try {
                 handle.close()
