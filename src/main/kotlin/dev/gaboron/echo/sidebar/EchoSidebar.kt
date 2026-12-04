@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.CompositionLocal
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -26,7 +27,10 @@ import com.moriafly.salt.ui.Icon
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.hook.HookHandle
+import com.xuncorp.spw.workshop.api.hook.MethodHook
+import com.xuncorp.spw.workshop.api.hook.MethodHookParam
 import dev.gaboron.echo.CaptureStatus
+import dev.gaboron.echo.reports.ReportsHome
 import org.jetbrains.compose.resources.decodeToSvgPainter
 import java.lang.reflect.Method
 import java.nio.file.Path
@@ -37,23 +41,33 @@ class EchoSidebar private constructor(
     private val privacy: PrivacyNotice,
     private val captureStatus: Supplier<CaptureStatus>
 ) : AutoCloseable {
-    private val registrations = ArrayList<HookHandle>(2)
+    private val registrations = ArrayList<HookHandle>(3)
     private var opening by mutableStateOf<Opening?>(null)
-    private var reportNavigator by mutableStateOf<Any?>(null)
+    private var privacyRead by mutableStateOf(false)
     @Volatile private var closed = false
 
     private fun register() {
         val reports = host.reports
+        val builder = reports.entryBuilder
+        val reportPage: @Composable () -> Unit = { ReportPage() }
+        registrations += WorkshopApi.hookRegistrar.hookMethod(
+            className = builder.declaringClass.name,
+            methodName = builder.name,
+            parameterTypes = builder.parameterTypes.map { it.name },
+            callback = object : MethodHook() {
+                override fun after(call: MethodHookParam) {
+                    if (!closed && call.throwable == null) {
+                        reports.bindEntry(call.args[0]!!, { !closed }, reportPage)
+                    }
+                }
+            }
+        )
         registrations += WorkshopApi.hookRegistrar.afterComposable(
             className = host.navigationView.declaringClass.name,
             methodName = host.navigationView.name,
             inClass = host.navigationShell.name,
             parameterTypes = emptyList()
         ) {
-            val navigator = reportNavigator
-            if (!closed && navigator != null && reports.isOpen(navigator)) {
-                reports.Screen(navigator, captureStatus)
-            }
             val request = opening
             if (!closed && request != null) {
                 key(request) {
@@ -63,8 +77,8 @@ class EchoSidebar private constructor(
                         proceed = {
                             if (!closed && opening === request) {
                                 opening = null
+                                privacyRead = true
                                 reports.open(request.navigator)
-                                reportNavigator = request.navigator
                             }
                         }
                     )
@@ -84,11 +98,30 @@ class EchoSidebar private constructor(
     }
 
     @Composable
+    private fun ReportPage() {
+        val navigator = host.navigator.current
+        host.reports.Screen { padding ->
+            if (privacyRead) {
+                ReportsHome(captureStatus, padding)
+            } else {
+                // SPW can restore this destination before the user clicks the sidebar.
+                LaunchedEffect(navigator) {
+                    if (!closed && opening == null && host.reports.isOpen(navigator)) {
+                        opening = Opening(navigator)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun SidebarEntry() {
         val navigator = host.navigator.current
         val selected = host.reports.isOpen(navigator)
         val click = Modifier.clickable(role = Role.Button) {
-            if (!closed && opening == null) opening = Opening(navigator)
+            if (!closed && opening == null) {
+                if (privacyRead) host.reports.open(navigator) else opening = Opening(navigator)
+            }
         }
         val icon: @Composable BoxScope.() -> Unit = {
             val density = LocalDensity.current
@@ -112,7 +145,7 @@ class EchoSidebar private constructor(
     override fun close() {
         closed = true
         opening = null
-        reportNavigator = null
+        privacyRead = false
         for (handle in registrations.asReversed()) {
             try {
                 handle.close()
