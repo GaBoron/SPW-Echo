@@ -26,6 +26,8 @@ import com.moriafly.salt.ui.Icon
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.hook.HookHandle
+import com.xuncorp.spw.workshop.api.hook.MethodHook
+import com.xuncorp.spw.workshop.api.hook.MethodHookParam
 import dev.gaboron.echo.CaptureStatus
 import dev.gaboron.echo.reports.ReportsHome
 import org.jetbrains.compose.resources.decodeToSvgPainter
@@ -44,21 +46,24 @@ class EchoSidebar private constructor(
 
     private fun register() {
         val reports = host.reports
-        registrations += WorkshopApi.hookRegistrar.replaceComposable(
-            className = reports.configView.declaringClass.name,
-            methodName = reports.configView.name,
-            inClass = reports.configCaller.name,
-            parameterTypes = reports.configView.parameterTypes.take(2).map { it.name }
-        ) { call ->
-            val route = call.arguments.first()
-            if (!closed && reports.owns(route)) {
-                reports.Screen { padding ->
-                    ReportsHome(captureStatus, padding)
-                }
-            } else {
-                reports.ConfigScreen(route)
+        val page: @Composable (Any) -> Unit = {
+            reports.Screen { padding ->
+                ReportsHome(captureStatus, padding)
             }
         }
+        val factory = reports.entryFactory
+        registrations += WorkshopApi.hookRegistrar.hookMethod(
+            className = factory.declaringClass.name,
+            methodName = factory.name,
+            parameterTypes = factory.parameterTypes.map { it.name },
+            callback = object : MethodHook() {
+                override fun after(call: MethodHookParam) {
+                    if (closed || call.throwable != null || !reports.owns(call.args.getOrNull(1))) return
+                    val original = call.result ?: return
+                    call.setResult(reports.withContent(original, page))
+                }
+            }
+        )
         registrations += WorkshopApi.hookRegistrar.afterComposable(
             className = host.navigationView.declaringClass.name,
             methodName = host.navigationView.name,

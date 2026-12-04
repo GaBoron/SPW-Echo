@@ -18,16 +18,18 @@ internal class ReportNavigation(
     pluginId: String
 ) {
     private val configRoute = loader.loadClass("${routeType.name}\$ModConfigContent")
-    private val route = configRoute.getConstructor(String::class.java).newInstance(pluginId)
+    private val routeConstructor = configRoute.getConstructor(String::class.java)
+    private val legacyRoute = routeConstructor.newInstance(pluginId)
+    private val route = routeConstructor.newInstance("$pluginId/reports")
     private val navigate = navigatorType.getMethod("navigate", routeType)
+    private val replace = navigatorType.getMethod("replace", routeType)
     private val backStack = navigatorType.getMethod("getNavBackStack")
 
-    val configCaller: Class<*> = loader.loadClass(
-        "com.xuncorp.voxzen.ui.navigation.ComposableSingletons\$AppNavigation_desktopKt"
-    )
-    val configView = loader.loadClass("androidx.compose.ui.\u054b").getMethod(
-        "\u037f", configRoute, loader.loadClass("androidx.compose.ui.\u0843"), Composer::class.java,
-        Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
+    private val entryProvider = loader.loadClass("androidx.navigation3.runtime.EntryProviderScope")
+    val entryFactory = entryProvider.getDeclaredMethod("build\$lambda\$0", entryProvider, Any::class.java)
+    private val entry = loader.loadClass("androidx.navigation3.runtime.NavEntry")
+    private val entryWithContent = entry.getConstructor(
+        entry, Function3::class.java
     )
     private val hostScreen = loader.loadClass("androidx.compose.ui.\u0169").getMethod(
         "\u037f", Modifier::class.java, Function2::class.java, String::class.java, String::class.java,
@@ -35,19 +37,24 @@ internal class ReportNavigation(
         Composer::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
     )
 
-    fun owns(key: Any?): Boolean = route == key
+    fun owns(key: Any?): Boolean = route == key || legacyRoute == key
 
-    fun isOpen(navigator: Any): Boolean = owns((backStack.invoke(navigator) as List<*>).lastOrNull())
+    fun isOpen(navigator: Any): Boolean = owns(currentRoute(navigator))
 
     fun open(navigator: Any) {
-        if (!isOpen(navigator)) navigate.invoke(navigator, route)
+        val current = currentRoute(navigator)
+        if (current == legacyRoute) {
+            replace.invoke(navigator, route)
+        } else if (current != route) {
+            navigate.invoke(navigator, route)
+        }
     }
 
-    @Composable
-    fun ConfigScreen(key: Any?) {
-        // The intercepted native call uses the default view model argument.
-        configView.invoke(null, key, null, currentComposer, 0, 1 shl 1)
-    }
+    private fun currentRoute(navigator: Any): Any? = (backStack.invoke(navigator) as List<*>).lastOrNull()
+
+    // The registry skips replacing a Composable call with default arguments. Bind content at entry creation instead.
+    fun withContent(original: Any, content: @Composable (Any) -> Unit): Any =
+        entryWithContent.newInstance(original, content)
 
     @Composable
     fun Screen(content: @Composable BoxScope.(PaddingValues) -> Unit) {
