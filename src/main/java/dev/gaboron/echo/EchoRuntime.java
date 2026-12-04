@@ -3,6 +3,7 @@ package dev.gaboron.echo;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.*;
+import java.time.Clock;
 import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.*;
@@ -18,6 +19,7 @@ final class EchoRuntime {
     private final Path root;
     private final Map<String, String> environment;
     private final Host host;
+    private final ReportService reports;
     private final CompletableFuture<Void> done = new CompletableFuture<>();
     private volatile CaptureStatus status = CaptureStatus.STARTING;
     private volatile boolean closing;
@@ -46,11 +48,16 @@ final class EchoRuntime {
         this.root = root;
         this.environment = environment;
         this.host = host;
+        reports = new ReportService(root, Clock.systemUTC());
         worker = daemon(this::run, "echo-writer");
     }
 
     CaptureStatus status() {
         return status;
+    }
+
+    ReportService reports() {
+        return reports;
     }
 
     synchronized void start() {
@@ -94,6 +101,7 @@ final class EchoRuntime {
             accepting = false;
             if (!started) {
                 status = CaptureStatus.STOPPED;
+                reports.close();
                 done.complete(null);
             }
         }
@@ -107,7 +115,12 @@ final class EchoRuntime {
             var store = new WeekStore(root, ZoneId.systemDefault());
             try (var lease = store.lock()) {
                 store.initialize();
-                record(store);
+                reports.start(store.calendarZone);
+                try {
+                    record(store);
+                } finally {
+                    reports.close();
+                }
             }
             status = CaptureStatus.STOPPED;
             done.complete(null);
@@ -116,6 +129,7 @@ final class EchoRuntime {
             LOG.log(System.Logger.Level.ERROR, "Echo recording stopped: " + failure, failure);
             done.completeExceptionally(failure);
         } finally {
+            reports.close();
             synchronized (this) {
                 accepting = false;
             }
@@ -182,6 +196,11 @@ final class EchoRuntime {
                 input.action.accept(recorder, input.time);
             } else {
                 recorder.tick(now);
+            }
+            if (!closing && reports.due(now.utc())) {
+                recorder.checkpointForReport(now);
+                flush(store, pending);
+                reports.prepare(store, now.utc());
             }
             long clock = System.nanoTime();
             if (!closing && clock - checkAt >= TimeUnit.SECONDS.toNanos(2)) {

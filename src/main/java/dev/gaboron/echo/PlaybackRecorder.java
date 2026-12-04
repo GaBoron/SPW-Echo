@@ -10,7 +10,7 @@ import java.util.function.Consumer;
 
 /** Converts observed platform signals into raw events and position-backed playback intervals. */
 final class PlaybackRecorder {
-    private static final long MAX_SAMPLE_GAP = 3_500;
+    static final long MAX_SAMPLE_GAP = 3_500;
     private static final long CHECKPOINT_PERIOD = 15_000;
     private static final int MAX_CHECKPOINT_SAMPLES = 64;
     private static final long ACTIVITY_CHECKPOINT_PERIOD = 60_000;
@@ -249,9 +249,22 @@ final class PlaybackRecorder {
         segment.add(sample);
         last = sample;
         if (segment.getFirst().time.elapsed(time) >= CHECKPOINT_PERIOD || segment.size() >= MAX_CHECKPOINT_SAMPLES) {
-            finishSegment("checkpoint");
-            segment.add(sample);
+            checkpointTrajectory("checkpoint");
         }
+    }
+
+    void checkpointForReport(Moment time) {
+        if (last != null) checkpointTrajectory("report_boundary");
+        if (activity != null) {
+            finishActivity(time, "report_boundary");
+            activity = time;
+        }
+    }
+
+    private void checkpointTrajectory(String reason) {
+        if (segment.size() < 2) return;
+        finishSegment(reason);
+        segment.add(last);
     }
 
     private void extendTrajectory(Sample sample) {

@@ -47,7 +47,7 @@ spmod {
 tasks.named<Zip>("plugin") {
     archiveFileName.set("spw-echo-${project.version}.spmod")
     from("PRIVACY.md", "README.md")
-    into("docs") { from("docs/backend.md") }
+    into("docs") { from("docs/backend.md", "docs/report-editions.md") }
 }
 
 tasks.register<Jar>("cliJar") {

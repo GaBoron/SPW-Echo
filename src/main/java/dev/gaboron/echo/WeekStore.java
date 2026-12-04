@@ -157,11 +157,26 @@ final class WeekStore {
 
     record Damage(Path file, long offset, String reason) {}
 
+    record CommittedFile(Path path, long size) {}
+
+    List<CommittedFile> committedFiles() throws IOException {
+        var snapshot = new ArrayList<CommittedFile>();
+        for (var path : files()) snapshot.add(new CommittedFile(path, Files.size(path)));
+        return List.copyOf(snapshot);
+    }
+
     static void read(Path file, Consumer<EchoEvent> events, Consumer<Damage> damage) throws IOException {
+        read(file, Long.MAX_VALUE, events, damage);
+    }
+
+    private static void read(Path file, long limit, Consumer<EchoEvent> events, Consumer<Damage> damage) throws IOException {
         try (var in = new RandomAccessFile(file.toFile(), "r")) {
-            long size = in.length();
+            long lengthAtOpen = in.length();
+            if (limit != Long.MAX_VALUE && lengthAtOpen < limit) throw new EOFException("Echo history was truncated: " + file);
+            long size = Math.min(limit, lengthAtOpen);
             long start = 0;
             while (start < size) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Echo history read interrupted");
                 in.seek(start);
                 if (size - start < 20 || in.readLong() != MAGIC) {
                     damage.accept(new Damage(file, start, "unrecognized_or_incomplete_header"));
@@ -189,6 +204,10 @@ final class WeekStore {
                 }
             }
         }
+    }
+
+    static void read(CommittedFile file, Consumer<EchoEvent> events, Consumer<Damage> damage) throws IOException {
+        read(file.path(), file.size(), events, damage);
     }
 
     private static long findFrame(RandomAccessFile in, long start, long end) throws IOException {

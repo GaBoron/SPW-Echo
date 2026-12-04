@@ -5,9 +5,13 @@
 
 package dev.gaboron.echo.sidebar
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.CompositionLocal
@@ -18,19 +22,27 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.moriafly.salt.ui.Icon
+import com.moriafly.salt.ui.Text
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.hook.HookHandle
 import com.xuncorp.spw.workshop.api.hook.MethodHook
 import com.xuncorp.spw.workshop.api.hook.MethodHookParam
 import dev.gaboron.echo.CaptureStatus
+import dev.gaboron.echo.ReportService
 import dev.gaboron.echo.reports.ReportsHome
+import dev.gaboron.echo.reports.rememberReportCollection
 import org.jetbrains.compose.resources.decodeToSvgPainter
 import java.lang.reflect.Method
 import java.nio.file.Path
@@ -39,7 +51,8 @@ import java.util.function.Supplier
 class EchoSidebar private constructor(
     private val host: SidebarBindings,
     private val privacy: PrivacyNotice,
-    private val captureStatus: Supplier<CaptureStatus>
+    private val captureStatus: Supplier<CaptureStatus>,
+    private val reportService: ReportService
 ) : AutoCloseable {
     private val registrations = ArrayList<HookHandle>(3)
     private var opening by mutableStateOf<Opening?>(null)
@@ -102,7 +115,7 @@ class EchoSidebar private constructor(
         val navigator = host.navigator.current
         host.reports.Screen { padding ->
             if (privacyRead) {
-                ReportsHome(captureStatus, padding)
+                ReportsHome(captureStatus, reportService, host.reports.isOpen(navigator), padding)
             } else {
                 // SPW can restore this destination before the user clicks the sidebar.
                 LaunchedEffect(navigator) {
@@ -118,11 +131,15 @@ class EchoSidebar private constructor(
     private fun SidebarEntry() {
         val navigator = host.navigator.current
         val selected = host.reports.isOpen(navigator)
-        val click = Modifier.clickable(role = Role.Button) {
-            if (!closed && opening == null) {
-                if (privacyRead) host.reports.open(navigator) else opening = Opening(navigator)
+        val collection by rememberReportCollection(reportService)
+        val hasNew = collection.unread().isNotEmpty() && !(selected && privacyRead)
+        val click = Modifier
+            .semantics { if (hasNew) stateDescription = "有新报告" }
+            .clickable(role = Role.Button) {
+                if (!closed && opening == null) {
+                    if (privacyRead) host.reports.open(navigator) else opening = Opening(navigator)
+                }
             }
-        }
         val icon: @Composable BoxScope.() -> Unit = {
             val density = LocalDensity.current
             val mark = remember(density) {
@@ -139,7 +156,21 @@ class EchoSidebar private constructor(
                 )
             }
         }
-        host.row("Echo", selected, click, icon, currentComposer)
+        Box {
+            host.row("Echo", selected, click, icon, currentComposer)
+            if (hasNew) {
+                Text(
+                    "NEW",
+                    Modifier.align(Alignment.CenterEnd).padding(end = 8.dp)
+                        .background(Color(0xFFB42338), CircleShape)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
     }
 
     override fun close() {
@@ -166,7 +197,8 @@ class EchoSidebar private constructor(
             spwVersion: String,
             pluginId: String,
             dataDirectory: Path,
-            captureStatus: Supplier<CaptureStatus>
+            captureStatus: Supplier<CaptureStatus>,
+            reportService: ReportService
         ): EchoSidebar? {
             if (spwVersion != "1.20.0") return null
             return try {
@@ -174,7 +206,8 @@ class EchoSidebar private constructor(
                 val sidebar = EchoSidebar(
                     SidebarBindings(WorkshopApi::class.java.classLoader, pluginId),
                     PrivacyNotice(dataDirectory),
-                    captureStatus
+                    captureStatus,
+                    reportService
                 )
                 try {
                     sidebar.register()
