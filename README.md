@@ -40,6 +40,8 @@ Set-Location '../SPW Echo Reports'
 
 `previewEcho` 接受周记录目录或保留 `YYYY-MM-DD.echo` 文件名的单个文件。预览以只读方式打开记录，并沿用记录旁 `calendar-zone` 中的时区。备份缺少该文件时使用系统时区，也可以用 `-PpreviewZone=Asia/Shanghai` 明确指定统计时区。
 
+用 `-PpreviewPictures` 指定本地样图目录。曲目图片放在 `tracks/<曲目标识>.jpg`，文件名省略 `spw:`。艺人画像放在 `artists/<MusicBrainz 艺人标识>.jpg`，没有标识时用艺人署名命名。预览只从该目录读取图片。可组合 `-PpreviewFace=body` 和 `-PpreviewPage` 打开指定正文页，页号从 1 开始。
+
 编写动态封面时，在 `programs/<期号>/src/cover/` 的 `kotlin/` 中实现 `ReportCoverMotion`，并在 `resources/META-INF/services/dev.gaboron.echo.reportapi.ReportCoverMotion` 注册一个公开无参实现。`Overlay()` 返回叠加在静态封面上的 Compose 绘制修饰符。预览会编译当期源码，也可读取当期素材目录内已有的 `cover.jar`。
 
 窗口的「数据」菜单提供典型记录、单次播放和空记录。用 `-PpreviewCases=D:/EchoCases` 可以添加自定义场景。`EchoCases` 下每个直接子目录是一组周记录，子目录名用作场景名。切换数据后重新统计并保留当前页序号。若新结果页数较少，显示可用的最后一页。

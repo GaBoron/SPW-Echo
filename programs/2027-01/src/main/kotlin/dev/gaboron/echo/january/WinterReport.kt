@@ -1,18 +1,38 @@
 package dev.gaboron.echo.january
 
 import dev.gaboron.echo.reportapi.ReportEvent
+import dev.gaboron.echo.reportapi.ReportArtwork
+import dev.gaboron.echo.reportapi.ReportArtworkProgram
 import dev.gaboron.echo.reportapi.ReportInput
-import dev.gaboron.echo.reportapi.ReportProgram
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.time.Instant
 import java.time.ZoneId
 
-class WinterReport : ReportProgram {
+class WinterReport : ReportArtworkProgram {
     override fun calculate(input: ReportInput): ByteArray = collectListening(input).encode()
 
     override fun pages(result: ByteArray) = winterPages(WinterListening.decode(result))
+
+    override fun prepareArtwork(result: ByteArray, artwork: ReportArtwork) {
+        resolveCovers(WinterListening.decode(result), artwork)
+    }
+
+    override fun pages(result: ByteArray, artwork: ReportArtwork): List<dev.gaboron.echo.reportapi.ReportPage> {
+        val report = WinterListening.decode(result)
+        return winterPages(report, resolveCovers(report, artwork), report.artistKeys.map(artwork::artistPortrait))
+    }
+
+    private fun resolveCovers(report: WinterListening, artwork: ReportArtwork): List<ReportArtwork.Picture?> {
+        val resolved = mutableMapOf<String, ReportArtwork.Picture?>()
+        return report.coverKeys.map { candidates ->
+            candidates.firstNotNullOfOrNull { resource ->
+                if (!resolved.containsKey(resource)) resolved[resource] = artwork.trackCover(resource)
+                resolved[resource]
+            }
+        }
+    }
 }
 
 internal data class RankedSong(val title: String, val credit: String, val millis: Long, val plays: Int)
@@ -26,6 +46,8 @@ internal data class WinterListening(
     val songCount: Int,
     val artistCount: Int,
     val albumCount: Int,
+    val coverKeys: List<List<String>> = emptyList(),
+    val artistKeys: List<ReportArtwork.Artist> = emptyList(),
 ) {
     val totalMillis: Long get() = days.sum()
 
@@ -49,6 +71,17 @@ internal data class WinterListening(
                 out.writeUTF(artist.name)
                 out.writeLong(artist.millis)
             }
+            out.writeInt(coverKeys.size)
+            for (keys in coverKeys) {
+                out.writeInt(keys.size)
+                keys.forEach(out::writeUTF)
+            }
+            out.writeInt(artistKeys.size)
+            for (artist in artistKeys) {
+                out.writeUTF(artist.name())
+                out.writeUTF(artist.recording())
+                out.writeUTF(artist.musicBrainzId())
+            }
         }
         return bytes.toByteArray()
     }
@@ -66,7 +99,13 @@ internal data class WinterListening(
             val rankedArtists = List(input.readInt().also { require(it in 0..5) }) {
                 RankedArtist(input.readUTF(), input.readLong())
             }
-            WinterListening(days, hours, rankedSongs, rankedArtists, songs, artists, albums)
+            val coverKeys = if (input.available() == 0) emptyList() else List(input.readInt().also { require(it in 0..5) }) {
+                List(input.readInt().also { require(it in 0..4) }) { input.readUTF() }
+            }
+            val artistKeys = if (input.available() == 0) emptyList() else List(input.readInt().also { require(it in 0..5) }) {
+                ReportArtwork.Artist(input.readUTF(), input.readUTF(), input.readUTF())
+            }
+            WinterListening(days, hours, rankedSongs, rankedArtists, songs, artists, albums, coverKeys, artistKeys)
         }
     }
 }
@@ -82,10 +121,16 @@ internal fun collectListening(input: ReportInput): WinterListening {
     val hours = LongArray(24)
     val tracks = mutableMapOf<String, TrackListening>()
     val details = mutableMapOf<String, TrackDetails>()
+    val artistIds = mutableMapOf<String, String>()
     val intervals = mutableSetOf<String>()
     input.readEvents({ event ->
         val id = event.resource()
         when (event.type()) {
+            "track.audio_file" -> if (id != null && event.utcMillis() < until) {
+                event.data()["musicbrainzArtistIds"]?.trim()?.takeIf {
+                    it.matches(Regex("(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+                }?.let { artistIds[id] = it.lowercase() }
+            }
             "track.snapshot" -> if (id != null && event.utcMillis() < until) {
                 val track = details.getOrPut(id, ::TrackDetails)
                 event.data()["title"]?.takeIf(String::isNotBlank)?.let { track.title = it.take(500) }
@@ -115,14 +160,34 @@ internal fun collectListening(input: ReportInput): WinterListening {
         if (track.artist.isNotBlank()) artistTimes.merge(track.artist, totals.millis, Long::plus)
         if (track.album.isNotBlank()) albums += track.albumArtist.ifBlank { track.artist } to track.album
     }
-    val songs = rankedSongs.take(5).map { (id, totals) ->
+    val leaders = rankedSongs.take(5)
+    val songs = leaders.map { (id, totals) ->
         val track = details[id]
         RankedSong(track?.title.orEmpty().ifBlank { "未命名曲目" }, track?.artist.orEmpty().ifBlank { "未知艺人" },
             totals.millis, totals.plays.size)
     }
     val artists = artistTimes.entries.sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
         .take(5).map { RankedArtist(it.key, it.value) }
-    return WinterListening(days.toList(), hours.toList(), songs, artists, tracks.size, artistTimes.size, albums.size)
+    val covers = leaders.map { (id, _) ->
+        val detailsForSong = details[id]
+        val alternates = if (detailsForSong == null || detailsForSong.album.isBlank()) emptyList() else rankedSongs.asSequence()
+            .map { it.key }.filter { other ->
+                if (other == id) return@filter false
+                val track = details[other] ?: return@filter false
+                track.album == detailsForSong.album &&
+                    track.albumArtist.ifBlank { track.artist } == detailsForSong.albumArtist.ifBlank { detailsForSong.artist }
+            }.take(3).toList()
+        listOf(id) + alternates
+    }
+    val portraits = artists.map { artist ->
+        val credits = rankedSongs.filter { details[it.key]?.artist == artist.name }
+        val ids = credits.mapNotNull { artistIds[it.key] }.distinct()
+        val recording = if (ids.size > 1) "" else credits.firstNotNullOfOrNull {
+            details[it.key]?.title?.takeIf(String::isNotBlank)
+        }.orEmpty()
+        ReportArtwork.Artist(artist.name, recording, ids.singleOrNull().orEmpty())
+    }
+    return WinterListening(days.toList(), hours.toList(), songs, artists, tracks.size, artistTimes.size, albums.size, covers, portraits)
 }
 
 private fun ReportEvent.credit(from: Long, until: Long, zone: ZoneId, days: LongArray, hours: LongArray, start: Long): Long {

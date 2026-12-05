@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.gaboron.echo.reportapi.ReportArtwork
 import dev.gaboron.echo.reportapi.ReportPage
 import java.text.NumberFormat
 import java.util.Locale
@@ -53,12 +55,13 @@ private object WinterArtwork {
     val brush by lazy { Data.makeFromBytes(resource("WinterBrush.ttf")).use { FontMgr.default.makeFromData(it) } }
 }
 
-internal fun winterPages(listening: WinterListening): List<ReportPage> = listOf(
+internal fun winterPages(listening: WinterListening, covers: List<ReportArtwork.Picture?> = emptyList(),
+                         portraits: List<ReportArtwork.Picture?> = emptyList()): List<ReportPage> = listOf(
     ReportPage { ListeningTime(listening) },
     ReportPage { ThirtyOneDays(listening) },
-    ReportPage { Favorite(listening.songs.firstOrNull()) },
-    ReportPage { SongList(listening.songs) },
-    ReportPage { ArtistBranch(listening.artists) },
+    ReportPage { Favorite(listening.songs.firstOrNull(), covers.firstOrNull()) },
+    ReportPage { SongList(listening.songs, covers) },
+    ReportPage { ArtistBranch(listening.artists, portraits) },
     ReportPage { Discoveries(listening) },
     ReportPage { ListeningClock(listening.hours) },
     ReportPage { ClosingPage() },
@@ -108,6 +111,19 @@ private class Folio(private val unit: Float, private val elapsed: () -> Float) {
         }, style = TextStyle(color = color, fontSize = (size * unit).sp, lineHeight = (size * unit * 1.32f).sp,
             textAlign = if (center) TextAlign.Center else TextAlign.Start), maxLines = lines,
             overflow = TextOverflow.Ellipsis)
+    }
+
+}
+
+@Composable
+private fun rememberPicture(picture: ReportArtwork.Picture?): ImageBitmap? = remember(picture) {
+    picture ?: return@remember null
+    try {
+        Image.makeFromEncoded(picture.bytes()).use { it.toComposeImageBitmap() }
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: IllegalStateException) {
+        null
     }
 }
 
@@ -183,11 +199,12 @@ private fun ThirtyOneDays(listening: WinterListening) = Folio(duration = 910) {
 }
 
 @Composable
-private fun Favorite(song: RankedSong?) = Folio(duration = 1180) {
+private fun Favorite(song: RankedSong?, artwork: ReportArtwork.Picture?) = Folio(duration = 1180) {
+    val cover = rememberPicture(artwork)
     InkText("心头好", 44, 154, 77, center = true)
     Sketch {
         val reveal = fade(170, 590)
-        record(270f, 444f, 156f, reveal, -25f * (1 - reveal))
+        record(270f, 444f, 156f, reveal, -25f * (1 - reveal), cover)
     }
     Copy(song?.title ?: "这一页留给下一首心头好", 49, 689, 442, size = 42, start = 560, lines = 2,
         center = true, color = Ink, dy = 12)
@@ -198,7 +215,7 @@ private fun Favorite(song: RankedSong?) = Folio(duration = 1180) {
 }
 
 @Composable
-private fun SongList(songs: List<RankedSong>) = Folio(duration = 1200) {
+private fun SongList(songs: List<RankedSong>, covers: List<ReportArtwork.Picture?>) = Folio(duration = 1200) {
     InkText("余音", 49, 147, 88)
     Copy("一月反复听见的歌", 56, 177, 430, size = 23, start = 115)
     val peak = songs.firstOrNull()?.millis?.coerceAtLeast(1) ?: 1L
@@ -206,13 +223,19 @@ private fun SongList(songs: List<RankedSong>) = Folio(duration = 1200) {
     for ((i, song) in songs.withIndex()) {
         val y = 265 + i * 128
         val start = 185 + i * 117
+        val cover = rememberPicture(covers.getOrNull(i))
         InkText((i + 1).toString(), 53, y + 47, 57, start = start, width = 53, color = if (i == 0) SealRed else Ink)
-        Copy(song.title, 126, y, 359, size = 28, start = start, color = Ink)
-        Copy(song.credit, 126, y + 41, 221, size = 18, start = start + 25)
+        Copy(song.title, 193, y, 292, size = 28, start = start, color = Ink)
+        Copy(song.credit, 193, y + 41, 158, size = 18, start = start + 25)
         Copy(duration(song.millis), 356, y + 41, 129, size = 18, start = start + 25)
         Sketch {
             val opacity = fade(start + 60, 395)
-            brushMark(126f, y + 80f, (song.millis.toFloat() / peak * 343f).coerceAtLeast(5f) * opacity,
+            if (cover == null) {
+                drawRect(Orange, Offset(115f, y + 1f), Size(62f, 62f), alpha = .24f * fade(start))
+                drawCircle(SoftInk, 15f, Offset(146f, y + 32f), alpha = fade(start), style = Stroke(2f))
+                drawCircle(SoftInk, 2.5f, Offset(146f, y + 32f), alpha = fade(start))
+            } else squarePhoto(cover, 146f, y + 32f, 62f, fade(start))
+            brushMark(193f, y + 80f, (song.millis.toFloat() / peak * 276f).coerceAtLeast(5f) * opacity,
                 listOf(SealRed, Orange, LeafGreen, Night, Orange)[i], opacity)
         }
     }
@@ -221,7 +244,7 @@ private fun SongList(songs: List<RankedSong>) = Folio(duration = 1200) {
 private data class FruitPosition(val x: Float, val y: Float, val labelX: Int, val labelY: Int, val labelWidth: Int)
 
 @Composable
-private fun ArtistBranch(artists: List<RankedArtist>) = Folio(duration = 1250) {
+private fun ArtistBranch(artists: List<RankedArtist>, portraits: List<ReportArtwork.Picture?>) = Folio(duration = 1250) {
     InkText("同行者", 47, 146, 80)
     Copy("常听的声音，在枝头结成了果实。", 53, 177, 444, start = 130)
     val spots = listOf(FruitPosition(208f, 507f, 43, 469, 105), FruitPosition(394f, 382f, 242, 258, 163),
@@ -261,7 +284,8 @@ private fun ArtistBranch(artists: List<RankedArtist>) = Folio(duration = 1250) {
         val spot = spots[i]
         val start = 340 + i * 118
         val radius = 23 + 42 * sqrt(artist.millis.toFloat() / peak)
-        Sketch { orange(spot.x, spot.y, radius, .94f, fade(start, 350)) }
+        val portrait = rememberPicture(portraits.getOrNull(i))
+        Sketch { orange(spot.x, spot.y, radius, .94f, fade(start, 350), portrait) }
         Copy(artist.name, spot.labelX, spot.labelY, spot.labelWidth, size = 22, start = start + 70, color = Ink)
         Copy(duration(artist.millis), spot.labelX, spot.labelY + 30, maxOf(118, spot.labelWidth), size = 17, start = start + 90)
     }

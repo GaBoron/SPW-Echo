@@ -44,6 +44,7 @@ import com.moriafly.salt.ui.SaltConfigs
 import com.moriafly.salt.ui.SaltTheme
 import dev.gaboron.echo.previewapi.PreviewNumber
 import dev.gaboron.echo.previewapi.ReportPreviewControls
+import dev.gaboron.echo.reportapi.ReportArtworkProgram
 import dev.gaboron.echo.reportapi.ReportCoverMotion
 import dev.gaboron.echo.reportapi.ReportPage
 import dev.gaboron.echo.reports.ReportCoverImage
@@ -68,10 +69,12 @@ fun main() {
     val edition = ReportEdition.create(period, "", null)
     val artwork = Path.of(System.getProperty("echo.preview.artwork"))
     val coverPath = System.getProperty("echo.preview.cover")?.let { Path.of(it) }
+    val pictures = previewPictures(System.getProperty("echo.preview.pictures")?.let { Path.of(it) })
     val faceName = System.getProperty("echo.preview.face", "static")
     val initialFace = requireNotNull(Face.entries.find { it.name.equals(faceName, ignoreCase = true) }) {
         "Use static, motion or body for -PpreviewFace."
     }
+    val firstPage = (System.getProperty("echo.preview.page")?.toIntOrNull() ?: 1).coerceAtLeast(1) - 1
     val history = System.getProperty("echo.preview.history")?.let { Path.of(it) }
     val cases = System.getProperty("echo.preview.cases")?.let { Path.of(it) }
     val sources = previewSources(history, cases)
@@ -91,6 +94,7 @@ fun main() {
                 PreviewApplication(
                     period = period,
                     initialFace = initialFace,
+                    firstPage = firstPage,
                     sources = sources,
                     programLabel = if (example) "示例正文" else program.fileName.toString(),
                     readArtwork = { ReportAssets.read(artwork) },
@@ -99,7 +103,10 @@ fun main() {
                         val input = previewInput(edition, source, zone)
                         module.getOrThrow().provider().get().calculate(input)
                     },
-                    readPages = { result -> java.util.List.copyOf(module.getOrThrow().provider().get().pages(result)) },
+                    readPages = { result ->
+                        val provider = module.getOrThrow().provider().get()
+                        if (provider is ReportArtworkProgram) provider.pages(result, pictures) else provider.pages(result)
+                    },
                     readNumbers = { page, result -> controls.getOrThrow()?.numbers(page, result).orEmpty() },
                     hasControls = controls.isFailure || controls.getOrNull() != null
                 )
@@ -120,6 +127,7 @@ private fun loadControls(path: Path?, loader: URLClassLoader?): ReportPreviewCon
 private fun PreviewApplication(
     period: String,
     initialFace: Face,
+    firstPage: Int,
     sources: List<PreviewSource>,
     programLabel: String,
     readArtwork: () -> ReportAssets,
@@ -138,7 +146,7 @@ private fun PreviewApplication(
             primary = Color(0xFFADC2EC), background = Color(0xFF181D27),
             surface = Color(0xFF252D3B), onSurface = Color(0xFFE5EBF5)
         )) {
-            PreviewWindow(initialFace, sources, programLabel, readArtwork, readMotion, calculate, readPages, readNumbers,
+            PreviewWindow(initialFace, firstPage, sources, programLabel, readArtwork, readMotion, calculate, readPages, readNumbers,
                 hasControls)
         }
     }
@@ -147,6 +155,7 @@ private fun PreviewApplication(
 @Composable
 private fun PreviewWindow(
     initialFace: Face,
+    firstPage: Int,
     sources: List<PreviewSource>,
     programLabel: String,
     readArtwork: () -> ReportAssets,
@@ -157,7 +166,7 @@ private fun PreviewWindow(
     hasControls: Boolean
 ) {
     var face by remember { mutableStateOf(initialFace) }
-    var selectedPage by remember { mutableIntStateOf(0) }
+    var selectedPage by remember { mutableIntStateOf(firstPage) }
     var source by remember { mutableStateOf(sources.first()) }
     var calculation by remember { mutableIntStateOf(0) }
     var assets by remember { mutableStateOf<Result<ReportAssets>?>(null) }

@@ -110,6 +110,8 @@ tasks.named<JavaExec>("run") {
         val coverFile = coverJar.get().asFile
         if (coverFile.isFile) systemProperty("echo.preview.cover", coverFile.absolutePath)
         providers.gradleProperty("previewFace").orNull?.let { systemProperty("echo.preview.face", it) }
+        providers.gradleProperty("previewPage").orNull?.let { systemProperty("echo.preview.page", it) }
+        providers.gradleProperty("previewPictures").orNull?.let { systemProperty("echo.preview.pictures", file(it).absolutePath) }
         systemProperty("echo.preview.program", program.absolutePath)
         val controls = existingControls ?: if (existingProgram == null) {
             layout.buildDirectory.file("preview-program/libs/preview-controls.jar").get().asFile

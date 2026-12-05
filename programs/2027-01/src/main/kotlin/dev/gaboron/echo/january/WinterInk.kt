@@ -4,14 +4,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 
 internal val Paper = Color(0xFFFAF4E5)
 internal val Ink = Color(0xFF302B24)
@@ -37,7 +42,8 @@ internal fun DrawScope.leaf(x: Float, y: Float, length: Float, angle: Float, opa
     }
 }
 
-internal fun DrawScope.orange(x: Float, y: Float, radius: Float, tint: Float, opacity: Float = 1f) {
+internal fun DrawScope.orange(x: Float, y: Float, radius: Float, tint: Float, opacity: Float = 1f,
+                              portrait: ImageBitmap? = null) {
     if (opacity <= 0f) return
     val body = Path().apply {
         moveTo(x - radius * .18f, y - radius * .87f)
@@ -55,6 +61,12 @@ internal fun DrawScope.orange(x: Float, y: Float, radius: Float, tint: Float, op
             drawCircle(SealRed, radius * (.014f + n % 3 * .005f), point, opacity * tint * .38f)
         }
     }
+    if (portrait != null) {
+        clipPath(body) {
+            squarePhoto(portrait, x, y, radius * 2.1f, opacity)
+            drawPath(body, Orange, alpha = .19f * opacity)
+        }
+    }
     drawPath(body, Ink, alpha = opacity * if (tint > 0) .83f else .47f, style = Stroke(radius * .045f))
     val stem = Path().apply {
         moveTo(x - radius * .07f, y - radius * .67f)
@@ -64,25 +76,39 @@ internal fun DrawScope.orange(x: Float, y: Float, radius: Float, tint: Float, op
     if (tint > 0) leaf(x - radius * .22f, y - radius * 1.02f, radius * .59f, 13f, opacity)
 }
 
-internal fun DrawScope.record(x: Float, y: Float, radius: Float, opacity: Float, turn: Float) {
+internal fun DrawScope.record(x: Float, y: Float, radius: Float, opacity: Float, turn: Float, cover: ImageBitmap?) {
     if (opacity <= 0f) return
     val center = Offset(x, y)
     rotate(turn, center) {
         drawCircle(Brush.radialGradient(listOf(Color(0xFF594A3E), Ink, Color(0xFF231F1C)), center, radius), radius, center,
             alpha = opacity)
         for (n in 0..14) {
-            val ring = radius * (.37f + n * .043f)
+            val ring = radius * (.46f + n * .036f)
             drawArc(Paper, n * 27f, 300f + n % 3 * 12f, false, center - Offset(ring, ring), Size(ring * 2, ring * 2),
                 alpha = opacity * (.1f + n % 3 * .03f), style = Stroke(1.2f))
         }
-        drawCircle(Orange, radius * .33f, center, opacity)
-        drawCircle(SealRed, radius * .28f, center, opacity * .65f, style = Stroke(2f))
+        val label = radius * .42f
+        drawCircle(Orange, label, center, opacity)
+        if (cover != null) {
+            val aperture = Path().apply { addOval(androidx.compose.ui.geometry.Rect(center, label - 2f)) }
+            clipPath(aperture) { squarePhoto(cover, x, y, label * 2, opacity) }
+        } else {
+            leaf(x + radius * .02f, y + radius * .17f, radius * .21f, -24f, opacity)
+        }
+        drawCircle(SealRed, label, center, opacity * .65f, style = Stroke(2f))
         drawCircle(Paper, radius * .035f, center, opacity)
-        leaf(x + radius * .02f, y + radius * .17f, radius * .21f, -24f, opacity)
         drawArc(Paper, 210f, 46f, false, center - Offset(radius * .83f, radius * .83f), Size(radius * 1.66f, radius * 1.66f),
             alpha = opacity * .43f, style = Stroke(3f, cap = StrokeCap.Round))
         drawCircle(Ink, radius * 1.018f, center + Offset(1f, 2f), opacity * .77f, style = Stroke(2f))
     }
+}
+
+internal fun DrawScope.squarePhoto(photo: ImageBitmap, x: Float, y: Float, edge: Float, opacity: Float) {
+    val span = minOf(photo.width, photo.height)
+    val target = edge.roundToInt().coerceAtLeast(1)
+    drawImage(photo, srcOffset = IntOffset((photo.width - span) / 2, (photo.height - span) / 2),
+        srcSize = IntSize(span, span), dstOffset = IntOffset((x - edge * .5f).roundToInt(), (y - edge * .5f).roundToInt()),
+        dstSize = IntSize(target, target), alpha = opacity)
 }
 
 internal fun DrawScope.brushMark(x: Float, y: Float, width: Float, color: Color, opacity: Float) {
