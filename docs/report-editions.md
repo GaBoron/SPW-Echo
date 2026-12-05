@@ -2,6 +2,8 @@
 
 插件从同一仓库的 `reports` 分支读取发行索引和资源包。发布新期号可以独立于插件更新。素材和编包说明维护在该分支的 README。
 
+下载公开报告无需登录 GitHub。GitHub 连接不稳定时，可在 SPW 的 Echo 插件配置中填写「收藏报告下载镜像」，填写可信发布者提供的 HTTPS 资源目录地址。该目录须提供 `index.tsv` 及其对应的资源包，目录结构与发行分支一致。Echo 会加载目录登记的报告程序，请只使用您信任的发布者提供的镜像。
+
 ## 解锁与离线阅读
 
 - 月报累计收听 1 小时获得静态封面，15 小时获得动态封面。年报对应 12 小时和 180 小时。统计窗口使用首次运行时保存的日历时区。跨期时，Echo 等待一条可能跨过边界的播放位置样本，再按采样时间分配收听时长。
@@ -24,7 +26,7 @@
 
 1. 用 Kotlin 或 Java 实现 `dev.gaboron.echo.reportapi.ReportProgram`。通过标准 Java 服务发现注册一个公开、具有无参构造器的实现类。在 JAR 中放置 `META-INF/services/dev.gaboron.echo.reportapi.ReportProgram`，文件内容为实现类全名。用当前插件兼容的 Kotlin、Compose 和 JVM 版本编译，宿主依赖使用编译时引用。
 2. 在 `calculate(ReportInput)` 中调用 `readEvents` 读取结算时的全部已提交事件。Echo 解码事件后保留原始字段、缺失状态、事件顺序和损坏通知。报告可以自行筛选周期、关联元数据、去重和聚合。事件字段见 [事件定义](echo-events.md)，时间、编号和存储语义见 [文件规范](echo-format.md)。
-3. 返回自定义的 `ByteArray` 统计结果。Echo 在入藏前将结果与资源版本写入报告档案。打开收藏时，`pages(result)` 在后台根据档案生成页面列表，`ReportPage.Content()` 用 Compose 绘制正文。页面顺序由列表决定，沿用现有翻页。正文以简短的淡入和上移呈现。
+3. 返回自定义的 `ByteArray` 统计结果。Echo 在入藏前将结果与资源版本写入报告档案。打开收藏时，`pages(result)` 在后台根据档案生成页面列表，`ReportPage.Content()` 用 Compose 绘制正文。页面顺序由列表决定。自定义入场动画应在 `LocalReportPageEntrance.current` 为 `false` 时直接呈现完成态。
 4. 将 `program.jar` 放在对应期号的编辑目录根部，随封面一起打包。代码用到的资源可随 JAR 发行。JAR 共享插件和宿主的 Compose 运行时，额外的报告实现类与资源随当期 JAR 自带。
 
-Echo 从官方仓库下载并校验发行 ZIP，再加载其中的程序。JAR 不应声明额外的清单 `Class-Path`。计算失败的期号保持待发行，可重新尝试。已有收藏继续使用保存的 JAR 与结果，旧版报告仍可查看原有正文和摘要。
+Echo 按发行索引校验 ZIP，再加载其中的程序。JAR 不应声明额外的清单 `Class-Path`。计算失败的期号保持待发行，可重新尝试。已有收藏继续使用保存的 JAR 与结果，旧版报告仍可查看原有正文和摘要。

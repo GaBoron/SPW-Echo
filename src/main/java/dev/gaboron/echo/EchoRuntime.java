@@ -61,15 +61,17 @@ final class EchoRuntime {
     }
 
     EchoRuntime(Path root, Map<String, String> environment, Host host) {
-        this(root, environment, host, () -> "local");
+        this(root, environment, host, () -> "local", () -> "");
     }
 
-    EchoRuntime(Path root, Map<String, String> environment, Host host, Supplier<String> portraitSource) {
+    EchoRuntime(Path root, Map<String, String> environment, Host host, Supplier<String> portraitSource,
+                Supplier<String> reportMirror) {
         this.root = root;
         this.environment = environment;
         this.host = host;
         reports = host == null ? new ReportService(root, Clock.systemUTC())
-                : new ReportService(root, Clock.systemUTC(), new ReportResources(root), host::coverBytes, portraitSource);
+                : new ReportService(root, Clock.systemUTC(), ReportResources.withMirror(root, reportMirror),
+                        host::coverBytes, portraitSource);
         worker = daemon(this::run, "echo-writer");
     }
 

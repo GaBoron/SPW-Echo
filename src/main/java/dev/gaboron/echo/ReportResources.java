@@ -1,8 +1,6 @@
 package dev.gaboron.echo;
 
 import java.io.*;
-import java.net.HttpURLConnection;
-import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -14,12 +12,12 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.zip.ZipInputStream;
 
 /** Fetches the release index and caches validated immutable bundles in the local Echo data directory. */
 public final class ReportResources {
     private static final System.Logger LOG = System.getLogger(ReportResources.class.getName());
-    private static final URI BASE = URI.create("https://raw.githubusercontent.com/GaBoron/SPW-Echo/reports/");
     private static final int MAX_INDEX = 128 * 1024;
     private static final int MAX_BUNDLE = 32 * 1024 * 1024;
     private static final long RETRY_MS = Duration.ofMinutes(2).toMillis();
@@ -29,8 +27,12 @@ public final class ReportResources {
         byte[] read(String name, int limit) throws IOException;
     }
 
+    private interface Validation {
+        void check(byte[] bytes) throws IOException;
+    }
+
     private final Path directory;
-    private final Source source;
+    private final Supplier<List<Source>> sources;
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().daemon().name("echo-report-resources").factory());
     private final ConcurrentMap<ReportRelease, ReportAssets> verified = new ConcurrentHashMap<>();
@@ -38,12 +40,24 @@ public final class ReportResources {
     private final ConcurrentMap<ReportRelease, Long> failures = new ConcurrentHashMap<>();
 
     ReportResources(Path root) {
-        this(root, ReportResources::download);
+        this(root, () -> ReportDownloads.sources(""));
+    }
+
+    static ReportResources withMirror(Path root, Supplier<String> mirror) {
+        return new ReportResources(root, () -> ReportDownloads.sources(mirror.get()));
     }
 
     ReportResources(Path root, Source source) {
+        this(root, List.of(source));
+    }
+
+    ReportResources(Path root, List<Source> sources) {
+        this(root, () -> sources);
+    }
+
+    private ReportResources(Path root, Supplier<List<Source>> sources) {
         directory = root.resolve("report-resources");
-        this.source = source;
+        this.sources = sources;
     }
 
     void followIndex(Consumer<List<ReportEdition>> update) {
@@ -58,7 +72,7 @@ public final class ReportResources {
         });
         worker.scheduleWithFixedDelay(() -> {
             try {
-                var bytes = source.read(INDEX, MAX_INDEX);
+                var bytes = fetch(INDEX, MAX_INDEX, ReportResources::parseIndex);
                 var index = parseIndex(bytes);
                 write(directory.resolve(INDEX), bytes);
                 update.accept(index);
@@ -133,8 +147,9 @@ public final class ReportResources {
             var file = folder.resolve(release.id()).resolve(release.version() + "-" + release.sha256() + ".zip");
             var assets = local(file, release);
             if (assets == null) {
-                byte[] bytes = source.read(release.bundleName(), MAX_BUNDLE);
-                if (!hash(bytes).equals(release.sha256())) throw new IOException("Echo report bundle checksum mismatch");
+                byte[] bytes = fetch(release.bundleName(), MAX_BUNDLE, candidate -> {
+                    if (!hash(candidate).equals(release.sha256())) throw new IOException("Echo report bundle checksum mismatch");
+                });
                 Files.createDirectories(file.getParent());
                 var staged = stage(file, bytes);
                 readAssets(staged, release);
@@ -171,20 +186,19 @@ public final class ReportResources {
         return ReportEdition.read(new StringReader(new String(bytes, StandardCharsets.UTF_8)));
     }
 
-    private static byte[] download(String name, int limit) throws IOException {
-        var connection = (HttpURLConnection) BASE.resolve(name).toURL().openConnection();
-        connection.setConnectTimeout(5_000);
-        connection.setReadTimeout(8_000);
-        connection.setInstanceFollowRedirects(false);
-        try {
-            int status = connection.getResponseCode();
-            if (status != 200) throw new IOException("Echo report resource HTTP " + status);
-            try (var input = connection.getInputStream()) {
-                return readBounded(input, limit);
+    private byte[] fetch(String name, int limit, Validation validation) throws IOException {
+        var unavailable = new IOException("No source supplied a valid Echo report resource: " + name);
+        for (var source : sources.get()) {
+            try {
+                var bytes = source.read(name, limit);
+                if (bytes == null) continue;
+                validation.check(bytes);
+                return bytes;
+            } catch (IOException failure) {
+                unavailable.addSuppressed(failure);
             }
-        } finally {
-            connection.disconnect();
         }
+        throw unavailable;
     }
 
     static byte[] readBounded(InputStream input, int limit) throws IOException {

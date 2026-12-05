@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.Base64;
 import java.time.*;
 import java.util.HexFormat;
 import java.util.List;
@@ -132,6 +133,41 @@ public class ReportResourcesTest {
         } finally {
             resources.close();
         }
+    }
+
+    @Test public void triesEachSourceUntilTheCatalogAndBundleAreValid() throws Exception {
+        var root = root();
+        var bytes = bundle("备用资源");
+        var release = release("v1", bytes);
+        var resources = new ReportResources(root, List.of(
+                (name, limit) -> { throw new IOException("HTTP 403"); },
+                (name, limit) -> "<html>upstream error</html>".getBytes(StandardCharsets.UTF_8),
+                (name, limit) -> name.equals("index.tsv") ? index(release) : bytes));
+        try {
+            var editions = new java.util.concurrent.CompletableFuture<List<ReportEdition>>();
+            resources.followIndex(editions::complete);
+            assertEquals(release, editions.get(3, TimeUnit.SECONDS).getFirst().resources());
+            assertEquals("备用资源", resources.request(release).get(3, TimeUnit.SECONDS).title());
+        } finally {
+            resources.close();
+        }
+    }
+
+    @Test public void resolvesResourcesUnderAnExplicitHttpsMirror() {
+        var mirror = ReportDownloads.mirror(" https://reports.example.org/echo ");
+        assertEquals("https://reports.example.org/echo/index.tsv", mirror.resolve("index.tsv").toString());
+        assertNull(ReportDownloads.mirror("http://reports.example.org/echo"));
+        assertNull(ReportDownloads.mirror("https://username:password@reports.example.org/echo"));
+    }
+
+    @Test public void cdnCatalogMustBeSignedByThePublisher() throws IOException {
+        byte[] signed = Base64.getDecoder().decode(
+                "j1Help1VSuRjtdx9HLoD3F7PQKVXdfoemUGsWG/5vXWEFbKfq4HoAsNYI2UyhAenTCSIVKyoCvTwJPnBzJFrB"
+                + "mVjaG8tcmVwb3J0cy12MQ0KI3BlcmlvZAkyMDI3LTAxDQojcGVyaW9kCTIwMjcNCg==");
+        assertEquals("echo-reports-v1\r\n#period\t2027-01\r\n#period\t2027\r\n",
+                new String(ReportDownloads.verifyIndex(signed), StandardCharsets.UTF_8));
+        signed[signed.length - 4] ^= 1;
+        assertThrows(IOException.class, () -> ReportDownloads.verifyIndex(signed));
     }
 
     @Test public void aProgramReadsFrozenRawHistoryAndReopensWithSavedResults() throws Exception {

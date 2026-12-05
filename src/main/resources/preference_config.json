@@ -5,6 +5,13 @@
       "config": "echo.json",
       "preferences": [
         {
+          "type": "edittext",
+          "key": "report_resource_mirror",
+          "title": "收藏报告下载镜像",
+          "summary": "GitHub 连接不稳定时，可填写可信发布者提供的 HTTPS 资源目录地址。留空使用默认下载渠道。",
+          "default_value": ""
+        },
+        {
           "type": "list",
           "key": "report_portrait_source",
           "title": "联网补全艺人头像",

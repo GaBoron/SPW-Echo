@@ -74,7 +74,8 @@ public final class EchoPlugin extends SpwPlugin {
                 @Override public CompletionStage<byte[]> coverBytes(String id) {
                     return WorkshopApi.library().getCoverById(id).thenApplyAsync(ReportImageCodec::standardImage);
                 }
-            }, portraitSource());
+            }, reportSetting("report_portrait_source", "netease", "local"),
+                    reportSetting("report_resource_mirror", "", ""));
             nativePlayback = new NativePlaybackCapture(context.getSpwVersion(), runtime);
             nativeLibrary = new NativeLibraryCapture(context.getSpwVersion(), runtime, nativePlayback);
             var next = runtime;
@@ -101,20 +102,20 @@ public final class EchoPlugin extends SpwPlugin {
         }
     }
 
-    private static Supplier<String> portraitSource() {
+    private static Supplier<String> reportSetting(String key, String defaultValue, String fallback) {
         try {
             var config = WorkshopApi.manager().createConfigManager().getConfig("echo.json");
             return () -> {
                 try {
                     config.reload();
-                    var source = config.get("report_portrait_source", "netease");
-                    return source == null ? "netease" : source;
+                    var value = config.get(key, defaultValue);
+                    return value == null ? defaultValue : value;
                 } catch (RuntimeException | LinkageError failure) {
-                    return "local";
+                    return fallback;
                 }
             };
         } catch (RuntimeException | LinkageError failure) {
-            return () -> "local";
+            return () -> fallback;
         }
     }
 
