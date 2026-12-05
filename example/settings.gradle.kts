@@ -4,6 +4,10 @@ pluginManagement {
         gradlePluginPortal()
         mavenCentral()
     }
+    plugins {
+        kotlin("jvm") version "2.4.20"
+        id("org.jetbrains.kotlin.plugin.compose") version "2.4.20"
+    }
 }
 
 dependencyResolutionManagement {
