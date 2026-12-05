@@ -1,11 +1,11 @@
-"""Package the current artwork for one immutable report release."""
+"""Package a cover preview or a complete report for an edition."""
 import argparse
 from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import re
-from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
 HEADER = "echo-reports-v1"
@@ -13,13 +13,19 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("period")
 parser.add_argument("version")
 parser.add_argument("release", nargs="?", help="Optional local ISO date-time")
+parser.add_argument("--cover", action="store_true", help="Publish only the pre-release cover")
 args = parser.parse_args()
 if not re.fullmatch(r"[0-9]{4}(-(0[1-9]|1[0-2]))?", args.period):
     parser.error("invalid period")
 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}", args.version):
     parser.error("invalid version")
+if args.cover and args.release:
+    parser.error("cover previews do not have a report release date")
 if args.release:
-    release = datetime.fromisoformat(args.release)
+    try:
+        release = datetime.fromisoformat(args.release)
+    except ValueError:
+        parser.error("release must be a local ISO date-time")
     year, _, month = args.period.partition("-")
     m = int(month) if month else 12
     end = datetime(int(year) + (m == 12), m % 12 + 1, 1)
@@ -30,16 +36,38 @@ kind = "month" if len(args.period) > 4 else "year"
 source = ROOT / "editions" / kind / args.period
 if not all((source / file).is_file() for file in ("edition.properties", "cover.webp")):
     parser.error("source requires edition.properties and cover.webp")
+
+manifest = (source / "edition.properties").read_text(encoding="utf-8")
+artwork = ["cover.webp"]
+if re.search(r"^\s*motion\.frames\s*[:=]", manifest, re.MULTILINE):
+    if not (source / "motion.webp").is_file():
+        parser.error("motion.frames requires motion.webp")
+    artwork.append("motion.webp")
+
+if args.cover:
+    fields = re.compile(r"^\s*(schema|cover\.title|motion\.(frames|columns|frameMillis))\s*[:=]")
+    manifest = "\n".join(line for line in manifest.splitlines() if fields.match(line)) + "\n"
+else:
+    service = "META-INF/services/dev.gaboron.echo.reportapi.ReportProgram"
+    try:
+        with ZipFile(source / "program.jar") as program:
+            providers = [line.partition("#")[0].strip() for line in program.read(service).decode("utf-8").splitlines()]
+            if sum(bool(provider) for provider in providers) != 1:
+                parser.error("program.jar must register one ReportProgram")
+    except (OSError, BadZipFile, KeyError, UnicodeError):
+        parser.error("official release requires program.jar with a registered ReportProgram")
+    artwork.append("program.jar")
+    artwork.extend(file.relative_to(source).as_posix() for file in sorted((source / "pages").glob("*.webp")) if file.is_file())
+
 data = BytesIO()
 with ZipFile(data, "w") as package:
-    for file in sorted(source.rglob("*")):
-        if file.is_file():
-            entry = ZipInfo(file.relative_to(source).as_posix())
-            package.writestr(entry, file.read_bytes(), ZIP_DEFLATED)
+    for name in sorted(["edition.properties", *artwork]):
+        contents = manifest.encode("utf-8") if name == "edition.properties" else (source / name).read_bytes()
+        package.writestr(ZipInfo(name), contents, ZIP_DEFLATED)
 bundle = data.getvalue()
 if len(bundle) > 32 * 1024 * 1024:
     parser.error("package exceeds the 32 MiB limit")
-destination = ROOT / "releases" / kind / args.period / (args.version + ".zip")
+destination = ROOT / ("covers" if args.cover else "releases") / kind / args.period / (args.version + ".zip")
 if destination.exists() and destination.read_bytes() != bundle:
     parser.error("version already published, choose a new version")
 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -48,10 +76,22 @@ if not destination.exists():
 
 index = ROOT / "index.tsv"
 rows = index.read_text(encoding="utf-8").splitlines()[1:] if index.exists() else []
-entries = {row.split("\t", 1)[0]: row for row in rows if row and not row.startswith("#")}
+entries = {}
+comments = []
+for row in rows:
+    if row.startswith("#cover\t"):
+        entries[(row.split("\t")[1], True)] = row
+    elif row.startswith("#"):
+        comments.append(row)
+    elif row.strip():
+        entries[(row.split("\t")[0], False)] = row
 fields = [args.period, args.version, sha256(bundle).hexdigest()]
 if args.release:
-    fields.append(args.release)
-entries[args.period] = "\t".join(fields)
-index.write_text(HEADER + "\n" + "\n".join(entries[key] for key in sorted(entries)) + "\n", encoding="utf-8")
+    fields.append(release.isoformat())
+if args.cover:
+    fields.insert(0, "#cover")
+entries[(args.period, args.cover)] = "\t".join(fields)
+staged_index = index.with_suffix(".pending")
+staged_index.write_text("\n".join([HEADER, *comments, *(entries[key] for key in sorted(entries))]) + "\n", encoding="utf-8")
+staged_index.replace(index)
 print(destination.relative_to(ROOT))

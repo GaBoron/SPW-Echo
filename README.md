@@ -1,6 +1,6 @@
 # Echo 报告资源
 
-本分支维护收藏报告的编辑素材、开发预览和发行版本。插件通过 `index.tsv` 发现新期号并按需下载对应 ZIP。
+本分支维护收藏报告的编辑素材、开发预览和发行版本。`index.tsv` 分别登记预发行封面和正式报告，插件按需下载对应 ZIP。
 
 - `editions/month/YYYY-MM/` 和 `editions/year/YYYY/` 放置正在编辑的资源。
 - 每期需要 UTF-8 编码的 `edition.properties` 和 9:16 的 `cover.webp`，建议分辨率为 540 × 960。
@@ -62,8 +62,14 @@ git worktree add --detach '../SPW Echo Plugin for Reports' main
 - 实现一个带公开无参构造器的 `ReportProgram`，在 `META-INF/services/dev.gaboron.echo.reportapi.ReportProgram` 中填写实现类的全名。示例按 JDK 25 和插件使用的 Kotlin、Compose 版本编译。SDK 和宿主提供的 Compose 依赖使用 `compileOnly`。
 - `calculate(input)` 在后台读取结算时已提交的全部周记录。按需要用 `input.start()`、`input.end()` 和 `input.calendarZone()` 划定范围。事件以周文件和追加顺序读出，可能跨期、乱序或重复。字段对应插件分支的 `docs/echo-format.md` 和 `docs/echo-events.md`。坏帧通知只有周文件名、偏移和原因。
 - 返回的 `ByteArray` 由当期程序自行定义，Echo 将它和资源版本一起保存。`pages(result)` 在打开收藏品时根据已保存的结果创建页面，按返回顺序进入现有翻页器。每个 `ReportPage` 提供一个 Compose 内容，Echo 负责封面、翻页和正文入场。
-- 旧发行包中的文字和图片配置仍可读取。没有 `program.jar` 的封面包仍可收藏。
+- 旧发行包中的文字和图片配置仍可读取。封面预发行用于展示素材和达标进度。
 
 ## 发行
 
-完成设计后运行 `python package.py 2026-12 v2`。脚本会生成不可覆盖的版本 ZIP，并把 SHA-256 写入索引。默认次月或次年首日解锁。需要延后时传入第三个参数，使用不带时区的 ISO 本地时间。将新资源包和更新后的索引放在同一次提交中。保留旧版本 ZIP，供已经结算但尚未下载完毕的收藏使用。
+如果周期结束前封面仍在制作，可以先在索引添加一行 `#period<TAB>2026-12`，其中 `<TAB>` 为实际制表符。这样 Echo 可以按期结算已经登记的报告。
+
+封面完成后运行 `python package.py 2026-12 v2 --cover`。脚本只打包静态封面、可选动态帧和封面配置，输出到 `covers/`，并更新索引中的 `#cover` 行。
+
+正文和统计程序完成后，将 `program.jar` 放入当期素材目录，再运行 `python package.py 2026-12 v2`。正式资源输出到 `releases/` 并更新正式发行行。默认次月或次年结算后可入藏。需要延后发行时，可在版本后传入不带时区的 ISO 本地时间，例如 `2027-01-03T09:00`。
+
+封面与正式报告独立编号。将新 ZIP 和索引放在同一次提交中，并保留旧版本 ZIP，供既有收藏下载和恢复。
