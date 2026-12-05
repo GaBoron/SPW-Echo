@@ -79,4 +79,4 @@ Set-Location '../SPW Echo Reports'
 
 正文和统计程序完成后，将 `program.jar` 放入当期素材目录，再运行 `python package.py <期号> <报告版本>`。正式资源输出到 `releases/` 并更新正式发行行。默认次月或次年结算后可入藏。需要延后发行时，可在版本后传入格式为 `YYYY-MM-DDTHH:mm` 的本地时间。
 
-封面与正式报告独立编号。将新 ZIP 和索引放在同一次提交中，并保留旧版本 ZIP，供既有收藏下载和恢复。
+封面与正式报告独立编号。每次修改 `index.tsv` 后，使用 OpenSSL 和现有的发行签名密钥运行 `python sign_index.py`，生成 CDN 所用的 `index.signed`。脚本默认读取 Windows 本机的发行密钥，也可通过 `--key` 指定密钥路径。将新 ZIP 和两份索引放在同一次提交中，并保留旧版本 ZIP，供既有收藏下载和恢复。通过 jsDelivr 分发时，单个 ZIP 应小于 20 MB。 [jsDelivr 文件限制](https://github.com/jsdelivr/jsdelivr#restrictions)
