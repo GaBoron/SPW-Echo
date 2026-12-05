@@ -25,7 +25,7 @@ fun main(args: Array<String>) {
         if (words.firstOrNull() == "help") {
             println("""
                 Echo Studio
-                  [--offline]                              打开只读效果浏览器
+                  PERIOD [--page cover|motion|N] [--offline]  打开指定期号
                   build PERIOD                             增量构建
                   stats PERIOD --out RESULT [--history FILE]
                   render PERIOD --out DIR [--page cover|motion|N|all] [--variants]
@@ -40,10 +40,14 @@ fun main(args: Array<String>) {
         val plugin = (options["plugin"] ?: System.getProperty("echo.studio.plugin"))?.let { Path.of(it).toAbsolutePath() }
             ?: root.resolveSibling("SPW Echo")
         val studio = StudioWorkspace(root, plugin, "--offline" in flags)
-        if (words.isEmpty()) {
-            openBrowser(studio, System.getProperty("echo.studio.previewPeriod"), System.getProperty("echo.studio.previewPage"))
+        val browserPeriod = if (words.isEmpty()) System.getProperty("echo.studio.previewPeriod")
+            else words.singleOrNull()?.takeIf(periodPattern::matches)
+        if (browserPeriod != null) {
+            studio.requireEdition(browserPeriod)
+            openBrowser(studio, browserPeriod, options["page"] ?: System.getProperty("echo.studio.previewPage"))
             return
         }
+        require(words.isNotEmpty()) { "启动 Studio 时请指定期号（YYYY 或 YYYY-MM）。" }
         require(words.size == 2 && periodPattern.matches(words[1])) { "命令需要 YYYY 或 YYYY-MM 期号。" }
         val (command, period) = words
         if (command == "build") {

@@ -1,17 +1,17 @@
 # Echo Studio
 
-Echo Studio 是报告的只读效果浏览器。总览展示整期的典型效果。点开页面可放大查看、播放动画，并同时看到当期作者为这页定义的变体。修改报告源码或素材后，Studio 自动增量构建和刷新。
+Echo Studio 是报告的只读效果浏览器。总览展示整期的典型效果，静态封面和动态封面可分别打开。正文打开后自动播放入场动画，可点「重播」。同一页面的变体会一起出现。修改源码或素材后，Studio 自动增量构建和刷新。
 
 ## 启动
 
-使用 JDK 25。在相邻的 `SPW Echo` 和 `SPW Echo Reports` 工作树中，从报告工作树运行：
+使用 JDK 25。在相邻的 `SPW Echo` 和 `SPW Echo Reports` 工作树中，把 `$period` 设为 `YYYY-MM` 或 `YYYY` 期号，再从报告工作树运行：
 
 ```powershell
 & '../SPW Echo/gradlew.bat' -p . installDist
-& './build/report-preview/install/echo-studio/bin/echo-studio.bat'
+& './build/report-preview/install/echo-studio/bin/echo-studio.bat' $period
 ```
 
-macOS 和 Linux 使用 `../SPW Echo/gradlew` 和同目录的 `echo-studio`。启动器可用 `--root` 和 `--plugin` 指定两个工作树。已有依赖时可用 `--offline`。构建仅使用插件工作树中的报告接口和读取器。
+窗口始终查看启动时指定的期号。可加 `--page cover`、`--page motion` 或正文页序号直达一页。macOS 和 Linux 使用 `../SPW Echo/gradlew` 和同目录的 `echo-studio`。启动器可用 `--root` 和 `--plugin` 指定两个工作树。已有依赖时可用 `--offline`。
 
 ## 定义预览效果
 

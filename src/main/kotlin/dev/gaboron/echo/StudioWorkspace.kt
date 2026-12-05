@@ -19,20 +19,15 @@ import java.util.function.Consumer
 import java.util.zip.ZipFile
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.name
 
 internal val periodPattern = Regex("[0-9]{4}(-(0[1-9]|1[0-2]))?")
 
 internal class StudioWorkspace(val root: Path, private val plugin: Path, private val offline: Boolean) {
     private val cache = root.resolve("build/studio-workspace")
 
-    fun periods(): List<String> = listOf("month", "year").flatMap { kind ->
-        val folder = root.resolve("editions/$kind")
-        if (!folder.isDirectory()) emptyList() else Files.list(folder).use { paths ->
-            paths.filter { periodPattern.matches(it.name) && it.resolve("edition.properties").isRegularFile() }
-                .map { it.name }.toList()
-        }
-    }.sortedDescending()
+    fun requireEdition(period: String) {
+        require(source(period).resolve("edition.properties").isRegularFile()) { "找不到期号 $period。" }
+    }
 
     fun stamps(period: String): List<Triple<Path, Long, Long>> =
         listOf(source(period), root.resolve("programs/$period/src")).flatMap { folder ->
@@ -49,7 +44,7 @@ internal class StudioWorkspace(val root: Path, private val plugin: Path, private
     }
 
     fun build(period: String, log: (String) -> Unit = {}): Path {
-        require(source(period).resolve("edition.properties").isRegularFile()) { "找不到期号 $period。" }
+        requireEdition(period)
         val bin = if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java"
         val wrapper = plugin.resolve("gradle/wrapper/gradle-wrapper.jar")
         require(wrapper.isRegularFile()) { "找不到 Gradle Wrapper：$wrapper" }

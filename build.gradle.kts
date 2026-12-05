@@ -33,7 +33,9 @@ kotlin.sourceSets.main {
         "dev/gaboron/echo/Studio*.kt",
         "dev/gaboron/echo/previewapi/**",
         "dev/gaboron/echo/reportapi/**",
-        "dev/gaboron/echo/reports/ReportCoverImage.kt"
+        "dev/gaboron/echo/reports/CompiledReportPage.kt",
+        "dev/gaboron/echo/reports/ReportCoverImage.kt",
+        "dev/gaboron/echo/reports/ReportEditionDesign.kt"
     )
 }
 
