@@ -4,15 +4,14 @@
 
 - `editions/month/YYYY-MM/` 和 `editions/year/YYYY/` 放置正在编辑的资源。
 - 每期需要 UTF-8 编码的 `edition.properties` 和 9:16 的 `cover.webp`，建议分辨率为 540 × 960。
-- `motion.webp` 是横向从左到右、再换行排列的透明帧图。每帧为 9:16，叠加在同一张静态封面上。
+- 在 `edition.properties` 设置 `motion.effect=falling-leaves` 可启用实时绘制的橘叶动画。
+- 使用透明帧图时，在 `edition.properties` 设置 `motion.frames`、`motion.columns` 和 `motion.frameMillis`。`motion.webp` 的 9:16 帧从左到右排列，再换行。每期可选一种封面动画。
 - 正文和统计代码编译为 `program.jar`，放在当期目录根部。代码专用的字体、图片等资源可以随 JAR 放在类路径上。
 
 ```properties
 schema=1
 cover.title=26Dec
-motion.frames=24
-motion.columns=4
-motion.frameMillis=300
+motion.effect=falling-leaves
 ```
 
 ## 本地预览
@@ -71,7 +70,7 @@ Set-Location '../SPW Echo Reports'
 
 如果周期结束前封面仍在制作，可以先在索引添加一行 `#period<TAB>2026-12`，其中 `<TAB>` 为实际制表符。这样 Echo 可以按期结算已经登记的报告。
 
-封面完成后运行 `python package.py 2026-12 v2 --cover`。脚本只打包静态封面、可选动态帧和封面配置，输出到 `covers/`，并更新索引中的 `#cover` 行。
+封面完成后运行 `python package.py 2026-12 v2 --cover`。脚本打包封面配置与所用素材，输出到 `covers/`，并更新索引中的 `#cover` 行。
 
 正文和统计程序完成后，将 `program.jar` 放入当期素材目录，再运行 `python package.py 2026-12 v2`。正式资源输出到 `releases/` 并更新正式发行行。默认次月或次年结算后可入藏。需要延后发行时，可在版本后传入不带时区的 ISO 本地时间，例如 `2027-01-03T09:00`。
 

@@ -39,13 +39,17 @@ if not all((source / file).is_file() for file in ("edition.properties", "cover.w
 
 manifest = (source / "edition.properties").read_text(encoding="utf-8")
 artwork = ["cover.webp"]
-if re.search(r"^\s*motion\.frames\s*[:=]", manifest, re.MULTILINE):
+effects = re.findall(r"^[ \t]*motion\.effect[ \t]*[:=][ \t]*(.*)$", manifest, re.MULTILINE)
+has_sheet = re.search(r"^[ \t]*motion\.frames[ \t]*[:=]", manifest, re.MULTILINE) is not None
+if effects and (effects != ["falling-leaves"] or has_sheet):
+    parser.error("motion.effect must be falling-leaves and cannot be combined with motion.frames")
+if has_sheet:
     if not (source / "motion.webp").is_file():
         parser.error("motion.frames requires motion.webp")
     artwork.append("motion.webp")
 
 if args.cover:
-    fields = re.compile(r"^\s*(schema|cover\.title|motion\.(frames|columns|frameMillis))\s*[:=]")
+    fields = re.compile(r"^\s*(schema|cover\.title|motion\.(effect|frames|columns|frameMillis))\s*[:=]")
     manifest = "\n".join(line for line in manifest.splitlines() if fields.match(line)) + "\n"
 else:
     service = "META-INF/services/dev.gaboron.echo.reportapi.ReportProgram"

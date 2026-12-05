@@ -206,7 +206,7 @@ private fun PreviewWindow(
                             when {
                                 assets == null -> PreviewNotice("正在加载封面…")
                                 artwork == null -> PreviewNotice("封面加载失败\n${assets?.exceptionOrNull()?.message}")
-                                face == Face.Motion && artwork.motion() == null -> PreviewNotice("该期没有动态封面")
+                                face == Face.Motion && !artwork.hasMotion() -> PreviewNotice("该期没有动态封面")
                                 else -> remember(artwork) { ReportCoverImage(artwork) }.Draw(face == Face.Motion)
                             }
                         }
