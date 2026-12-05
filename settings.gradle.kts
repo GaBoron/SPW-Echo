@@ -18,6 +18,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "echo-report-preview"
+rootProject.name = "echo-studio"
 include(":program")
 project(":program").projectDir = file("example")

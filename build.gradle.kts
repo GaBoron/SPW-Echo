@@ -30,6 +30,7 @@ kotlin.sourceSets.main {
     kotlin.srcDir(plugin.resolve("src/main/kotlin"))
     kotlin.include(
         "dev/gaboron/echo/ReportPreview*.kt",
+        "dev/gaboron/echo/Studio*.kt",
         "dev/gaboron/echo/previewapi/**",
         "dev/gaboron/echo/reportapi/**",
         "dev/gaboron/echo/reports/CompiledReportPage.kt",
@@ -48,14 +49,36 @@ val desktop = when {
 dependencies {
     implementation("org.jetbrains.compose.desktop:desktop-jvm-$desktop:1.13.0-rc01")
     implementation("io.github.moriafly:salt-ui:3.1.0-alpha02")
+    implementation("com.google.code.gson:gson:2.14.0")
 }
-application { mainClass.set("dev.gaboron.echo.ReportPreviewKt") }
+application {
+    mainClass.set("dev.gaboron.echo.StudioKt")
+    applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED") +
+        if (os.startsWith("mac")) listOf("-XstartOnFirstThread") else emptyList()
+}
+distributions.main {
+    contents.duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    contents.eachFile {
+        if (relativePath.segments.firstOrNull() == "lib" && name.endsWith(".jar")) {
+            val group = file.invariantSeparatorsPath.substringAfter("/files-2.1/", "").substringBefore('/')
+            if (group.isNotEmpty()) name = "$group-$name"
+        }
+    }
+}
+tasks.startScripts {
+    doLast {
+        val windowsClasspath = "set CLASSPATH=%APP_HOME%\\lib\\*"
+        val unixClasspath = "CLASSPATH=\$APP_HOME/lib/*"
+        windowsScript.writeText(windowsScript.readText().replace(Regex("(?m)^set CLASSPATH=.*")) { windowsClasspath })
+        unixScript.writeText(unixScript.readText().replace(Regex("(?m)^CLASSPATH=.*")) { unixClasspath })
+    }
+}
 
 val availableEditions = listOf("month", "year").flatMap { kind ->
     file("editions/$kind").listFiles().orEmpty().filter { it.resolve("edition.properties").isFile }
 }
 val period = providers.gradleProperty("previewPeriod").orNull
-    ?: requireNotNull(availableEditions.maxOfOrNull { it.name }) { "No report editions available for preview." }
+    ?: availableEditions.maxOfOrNull { it.name } ?: "2000"
 require(Regex("[0-9]{4}(-(0[1-9]|1[0-2]))?").matches(period)) { "Use YYYY or YYYY-MM for -PpreviewPeriod." }
 extra["previewPeriod"] = period
 val edition = file("editions/${if (period.length == 4) "year" else "month"}/$period")
@@ -96,31 +119,31 @@ val previewArtwork = tasks.register<Zip>("previewArtwork") {
 }
 
 tasks.named<JavaExec>("run") {
-    dependsOn(previewArtwork)
-    if (existingProgram == null) dependsOn(":program:jar")
-    if (existingControls == null && existingProgram == null) dependsOn(":program:previewControlsJar")
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    doFirst {
-        require(edition.resolve("edition.properties").isFile && edition.resolve("cover.webp").isFile) {
-            "Missing edition.properties or cover.webp in $edition"
-        }
-        val program = existingProgram ?: layout.buildDirectory.file("preview-program/libs/program.jar").get().asFile
-        systemProperty("echo.preview.period", period)
-        systemProperty("echo.preview.artwork", previewArtwork.get().archiveFile.get().asFile.absolutePath)
-        val coverFile = coverJar.get().asFile
-        if (coverFile.isFile) systemProperty("echo.preview.cover", coverFile.absolutePath)
-        providers.gradleProperty("previewFace").orNull?.let { systemProperty("echo.preview.face", it) }
-        providers.gradleProperty("previewPage").orNull?.let { systemProperty("echo.preview.page", it) }
-        providers.gradleProperty("previewPictures").orNull?.let { systemProperty("echo.preview.pictures", file(it).absolutePath) }
-        systemProperty("echo.preview.program", program.absolutePath)
-        val controls = existingControls ?: if (existingProgram == null) {
-            layout.buildDirectory.file("preview-program/libs/preview-controls.jar").get().asFile
-        } else null
-        controls?.let { systemProperty("echo.preview.controls", it.absolutePath) }
-        systemProperty("echo.preview.example", existingProgram == null && !authoredSources)
-        providers.gradleProperty("previewEcho").orNull?.let { systemProperty("echo.preview.history", file(it).absolutePath) }
-        providers.gradleProperty("previewCases").orNull?.let { systemProperty("echo.preview.cases", file(it).absolutePath) }
-        providers.gradleProperty("previewZone").orNull?.let { systemProperty("echo.preview.zone", it) }
+    systemProperty("echo.studio.root", projectDir.absolutePath)
+    systemProperty("echo.studio.plugin", plugin.absolutePath)
+    for (key in listOf("previewPeriod", "previewFace", "previewPage", "previewEcho", "previewPictures", "previewZone")) {
+        providers.gradleProperty(key).orNull?.let { systemProperty("echo.studio.$key", it) }
     }
-    if (os.startsWith("mac")) jvmArgs("-XstartOnFirstThread")
+}
+
+tasks.register<Copy>("studioBuild") {
+    into(layout.buildDirectory.dir("studio/$period"))
+    from(previewArtwork)
+    if (existingProgram != null) from(existingProgram) { rename { "program.jar" } }
+    else if (authoredSources) {
+        dependsOn(":program:jar")
+        from(layout.buildDirectory.file("preview-program/$period/libs/program.jar"))
+    }
+    if (existingControls != null) from(existingControls) { rename { "preview-controls.jar" } }
+    else if (existingProgram == null && authoredSources) {
+        dependsOn(":program:previewControlsJar")
+        from(layout.buildDirectory.file("preview-program/$period/libs/preview-controls.jar"))
+    }
+    val hasProgram = existingProgram != null || authoredSources
+    val hasControls = existingControls != null || (existingProgram == null && authoredSources)
+    inputs.property("hasProgram", hasProgram)
+    inputs.property("hasControls", hasControls)
+    doLast {
+        destinationDir.resolve("studio.properties").writeText("program=$hasProgram\ncontrols=$hasControls\n")
+    }
 }

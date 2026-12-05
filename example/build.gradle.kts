@@ -19,7 +19,7 @@ dependencies {
 }
 
 if (project != rootProject) {
-    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("preview-program"))
+    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("preview-program/${rootProject.extra["previewPeriod"]}"))
     val authored = rootProject.file("programs/${rootProject.extra["previewPeriod"]}/src/main")
     if (authored.isDirectory) {
         sourceSets.main {
@@ -30,6 +30,7 @@ if (project != rootProject) {
     }
 
     val preview = sourceSets.create("preview")
+    kotlin.target.compilations.getByName("preview").associateWith(kotlin.target.compilations.getByName("main"))
     if (authored.isDirectory) {
         val previewRoot = authored.resolveSibling("preview")
         preview.java.setSrcDirs(listOf(previewRoot.resolve("java")))
@@ -38,6 +39,7 @@ if (project != rootProject) {
     }
     configurations[preview.compileOnlyConfigurationName].extendsFrom(configurations.compileOnly.get())
     dependencies.add(preview.compileOnlyConfigurationName, sourceSets.main.get().output)
+    dependencies.add(preview.compileOnlyConfigurationName, "com.google.code.gson:gson:2.14.0")
     tasks.register<Jar>("previewControlsJar") {
         from(preview.output)
         archiveFileName.set("preview-controls.jar")

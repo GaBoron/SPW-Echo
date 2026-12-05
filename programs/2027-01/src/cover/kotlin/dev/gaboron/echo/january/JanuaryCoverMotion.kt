@@ -3,6 +3,7 @@ package dev.gaboron.echo.january
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -22,6 +23,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CoroutineName
 
 private const val MinInterval = 2.6
 private const val MaxInterval = 3.9
@@ -36,9 +38,12 @@ class JanuaryCoverMotion : ReportCoverMotion {
 
 @Composable
 private fun FallingLeafMotion(): Modifier {
-    val fall = remember { LeafFall(Random()) }
+    val fall = remember { mutableStateOf(LeafFall(Random())) }
     val seconds = remember { mutableDoubleStateOf(-1.0) }
     LaunchedEffect(fall) {
+        val name = coroutineContext[CoroutineName]?.name
+        val seed = name?.takeIf { it.startsWith("echo-studio-seed:") }?.substringAfter(':')?.toLongOrNull()
+        if (seed != null) fall.value = LeafFall(Random(seed))
         var previousFrame = withFrameNanos { it }
         var elapsed = 0.0
         while (isActive) {
@@ -89,7 +94,7 @@ private fun FallingLeafMotion(): Modifier {
             val time = seconds.doubleValue
             if (time < 0.0) return@onDrawWithContent
             clipRect {
-                for (leaf in fall.advanceTo(time)) {
+                for (leaf in fall.value.advanceTo(time)) {
                     val progress = leaf.progressAt(time)
                     val alpha = minOf(progress / 0.065, (1.0 - progress) / 0.09, 1.0).toFloat()
                     val angle = leaf.angleAt(progress)
