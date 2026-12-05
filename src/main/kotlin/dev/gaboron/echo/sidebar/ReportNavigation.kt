@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import com.moriafly.salt.ui.screen.BasicScreenStyle
 import kotlin.reflect.KClass
 
-/** Owns just Echo's instance of the host's serializable mod route. */
+/** Uses a dedicated route key to open reports through the host navigation. */
 internal class ReportNavigation(
     loader: ClassLoader,
     routeType: Class<*>,
@@ -20,11 +20,8 @@ internal class ReportNavigation(
     screenOwner: Class<*>
 ) {
     private val configRoute = loader.loadClass("${routeType.name}\$ModConfigContent")
-    private val routeConstructor = configRoute.getConstructor(String::class.java)
-    private val legacyRoute = routeConstructor.newInstance(pluginId)
-    private val route = routeConstructor.newInstance("$pluginId/reports")
+    private val reportsRoute = configRoute.getConstructor(String::class.java).newInstance("$pluginId/reports")
     private val navigate = navigatorType.getMethod("navigate", routeType)
-    private val replace = navigatorType.getMethod("replace", routeType)
     private val backStack = navigatorType.getMethod("getNavBackStack")
     private val entryScope = loader.loadClass("androidx.navigation3.runtime.EntryProviderScope")
     val entryBuilder = loader.loadClass("com.xuncorp.voxzen.ui.navigation.AppNavigation_desktopKt")
@@ -47,16 +44,11 @@ internal class ReportNavigation(
         Composer::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
     )
 
-    private fun owns(key: Any?): Boolean = key == route || key == legacyRoute
-
-    fun isOpen(navigator: Any): Boolean = owns(currentRoute(navigator))
+    fun isOpen(navigator: Any): Boolean = currentRoute(navigator) == reportsRoute
 
     fun open(navigator: Any) {
-        val current = currentRoute(navigator)
-        if (current == legacyRoute) {
-            replace.invoke(navigator, route)
-        } else if (current != route) {
-            navigate.invoke(navigator, route)
+        if (!isOpen(navigator)) {
+            navigate.invoke(navigator, reportsRoute)
         }
     }
 
@@ -70,7 +62,7 @@ internal class ReportNavigation(
         // Compose callbacks may implement several arities. Use the JVM interface check.
         val original = contentType.cast(getContent.invoke(registered))
         if (nativeContent !== original) {
-            decoratedContent = { key -> if (owns(key) && enabled()) screen() else original(key) }
+            decoratedContent = { key -> if (key == reportsRoute && enabled()) screen() else original(key) }
             nativeContent = original
         }
         entries[type] = copyProvider.invoke(
