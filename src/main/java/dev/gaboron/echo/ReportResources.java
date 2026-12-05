@@ -11,7 +11,7 @@ import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.*;
-import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.zip.ZipInputStream;
 
@@ -39,6 +39,8 @@ public final class ReportResources {
     private final ConcurrentMap<ReportRelease, ReportAssets> verified = new ConcurrentHashMap<>();
     private final ConcurrentMap<ReportRelease, CompletableFuture<ReportAssets>> fetching = new ConcurrentHashMap<>();
     private final ConcurrentMap<ReportRelease, Long> failures = new ConcurrentHashMap<>();
+    private Function<List<ReportEdition>, CompletableFuture<Void>> applyIndex;
+    private CompletableFuture<Void> indexRefresh;
 
     ReportResources(Path root) {
         this(root, () -> ReportDownloads.sources(""));
@@ -61,37 +63,70 @@ public final class ReportResources {
         this.sources = sources;
     }
 
-    void followIndex(Consumer<List<ReportEdition>> update) {
+    synchronized void followIndex(Function<List<ReportEdition>, CompletableFuture<Void>> apply) {
+        applyIndex = apply;
+        if (worker.isShutdown()) return;
         worker.execute(() -> {
             try (var input = Files.newInputStream(directory.resolve(INDEX))) {
-                update.accept(parseIndex(readBounded(input, MAX_INDEX)));
+                apply.apply(parseIndex(readBounded(input, MAX_INDEX)));
             } catch (NoSuchFileException ignored) {
                 // Start with an empty shelf until the first index arrives.
             } catch (IOException failure) {
                 LOG.log(System.Logger.Level.WARNING, "Could not read the cached Echo report index", failure);
             }
         });
-        worker.scheduleWithFixedDelay(() -> {
-            try {
-                var bytes = fetch(INDEX, MAX_INDEX, ReportResources::parseIndex);
-                var index = parseIndex(bytes);
-                write(directory.resolve(INDEX), bytes);
-                update.accept(index);
-                LOG.log(System.Logger.Level.INFO,
-                        "Refreshed Echo report resource index ({0} editions). Next check in {1} minutes.",
-                        index.size(), INDEX_REFRESH_MINUTES);
-            } catch (IOException failure) {
-                LOG.log(System.Logger.Level.WARNING, "Could not refresh the Echo report index", failure);
-            }
-        }, 0, INDEX_REFRESH_MINUTES, TimeUnit.MINUTES);
+        pollIndex();
+    }
+
+    private void pollIndex() {
+        refreshIndex().whenComplete((ignored, failure) -> scheduleIndexPoll());
+    }
+
+    private synchronized void scheduleIndexPoll() {
+        if (!worker.isShutdown()) worker.schedule(this::pollIndex, INDEX_REFRESH_MINUTES, TimeUnit.MINUTES);
+    }
+
+    synchronized CompletableFuture<Void> refreshIndex() {
+        if (worker.isShutdown() || applyIndex == null) {
+            return CompletableFuture.failedFuture(new IOException("Echo report index is unavailable"));
+        }
+        if (indexRefresh == null || indexRefresh.isDone()) {
+            indexRefresh = CompletableFuture.supplyAsync(this::downloadIndex, worker)
+                    .thenCompose(applyIndex)
+                    .whenComplete((ignored, failure) -> {
+                        if (failure != null) LOG.log(System.Logger.Level.WARNING, "Could not refresh the Echo report index", failure);
+                    });
+        }
+        return indexRefresh.copy();
+    }
+
+    private List<ReportEdition> downloadIndex() {
+        try {
+            var bytes = fetch(INDEX, MAX_INDEX, ReportResources::parseIndex);
+            var index = parseIndex(bytes);
+            write(directory.resolve(INDEX), bytes);
+            LOG.log(System.Logger.Level.INFO,
+                    "Refreshed Echo report resource index ({0} editions). Automatic refresh interval is {1} minutes.",
+                    index.size(), INDEX_REFRESH_MINUTES);
+            return index;
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
     }
 
     public CompletableFuture<ReportAssets> request(ReportRelease release) {
+        return request(release, false);
+    }
+
+    CompletableFuture<ReportAssets> request(ReportRelease release, boolean retryNow) {
         var present = verified(release);
         if (present != null) return CompletableFuture.completedFuture(present);
         var retryAt = failures.get(release);
-        if (retryAt != null && System.currentTimeMillis() < retryAt) {
+        if (!retryNow && retryAt != null && System.currentTimeMillis() < retryAt) {
             return CompletableFuture.failedFuture(new IOException("Echo report download will retry"));
+        }
+        if (retryNow) {
+            fetching.computeIfPresent(release, (key, pending) -> pending.isCompletedExceptionally() ? null : pending);
         }
         if (worker.isShutdown()) return CompletableFuture.failedFuture(new IOException("Echo report downloads stopped"));
         var future = fetching.computeIfAbsent(release, key -> {
@@ -235,8 +270,9 @@ public final class ReportResources {
         Files.move(stage(file, bytes), file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    void close() {
+    synchronized void close() {
         worker.shutdownNow();
+        if (indexRefresh != null) indexRefresh.cancel(false);
         fetching.values().forEach(future -> future.cancel(false));
     }
 }

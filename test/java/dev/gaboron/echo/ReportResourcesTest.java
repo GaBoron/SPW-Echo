@@ -11,12 +11,18 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.time.*;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -144,12 +150,113 @@ public class ReportResourcesTest {
                 (name, limit) -> "<html>upstream error</html>".getBytes(StandardCharsets.UTF_8),
                 (name, limit) -> name.equals("index.tsv") ? index(release) : bytes));
         try {
-            var editions = new java.util.concurrent.CompletableFuture<List<ReportEdition>>();
-            resources.followIndex(editions::complete);
+            var editions = new CompletableFuture<List<ReportEdition>>();
+            resources.followIndex(latest -> {
+                editions.complete(latest);
+                return CompletableFuture.completedFuture(null);
+            });
             assertEquals(release, editions.get(3, TimeUnit.SECONDS).getFirst().resources());
             assertEquals("备用资源", resources.request(release).get(3, TimeUnit.SECONDS).title());
         } finally {
             resources.close();
+        }
+    }
+
+    @Test public void openingTheShelfSharesStartupCheckAndRetriesOnlyUncachedAccessibleResources() throws Exception {
+        var root = root();
+        var coverBytes = coverBundle();
+        var hash = release("v1", coverBytes).sha256();
+        var month = new ReportRelease("2027-01", "v1", hash, true);
+        var year = new ReportRelease("2027", "v1", hash, true);
+        var old = release("v1", bundle("旧报告"));
+        var future = new ReportRelease("2027-02", "v1", hash, true);
+        var checkStarted = new CountDownLatch(1);
+        var finishCheck = new CountDownLatch(1);
+        var catalogAvailable = new AtomicBoolean(true);
+        var yearAvailable = new AtomicBoolean();
+        var requests = new CopyOnWriteArrayList<String>();
+        var resources = new ReportResources(root, (name, limit) -> {
+            requests.add(name);
+            if (name.equals("index.tsv")) {
+                if (!catalogAvailable.get()) throw new IOException("Unavailable catalog");
+                checkStarted.countDown();
+                try {
+                    if (!finishCheck.await(5, TimeUnit.SECONDS)) throw new IOException("Test catalog check timed out");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(interrupted);
+                }
+                return index(month, year, old, future);
+            }
+            if (name.equals(month.bundleName()) || name.equals(year.bundleName()) && yearAvailable.get()) return coverBytes;
+            throw new IOException("Unavailable resource " + name);
+        });
+        var service = new ReportService(root, CLOCK, resources);
+        try {
+            service.start(ZONE);
+            assertTrue(checkStarted.await(3, TimeUnit.SECONDS));
+            var progress = new ArrayList<Integer>();
+            var opening = service.refreshResources(progress::add);
+            finishCheck.countDown();
+            var first = opening.get(3, TimeUnit.SECONDS);
+            assertFalse(first.complete());
+            assertEquals(List.of(month), List.copyOf(first.assets().keySet()));
+            assertEquals(List.of(15, 52, 90), progress);
+            assertEquals(List.of("index.tsv", month.bundleName(), year.bundleName()), requests);
+
+            requests.clear();
+            catalogAvailable.set(false);
+            var unavailable = service.refreshResources(ignored -> {});
+            assertThrows(ExecutionException.class, () -> unavailable.get(3, TimeUnit.SECONDS));
+            assertEquals(List.of("index.tsv"), requests);
+            assertEquals(2, service.collection().locked().size());
+
+            requests.clear();
+            catalogAvailable.set(true);
+            yearAvailable.set(true);
+            var second = service.refreshResources(ignored -> {}).get(3, TimeUnit.SECONDS);
+            assertTrue(second.complete());
+            assertTrue(second.assets().keySet().containsAll(List.of(month, year)));
+            assertEquals(List.of("index.tsv", year.bundleName()), requests);
+            assertEquals(List.of(month.id(), year.id()), service.collection().locked().stream()
+                    .map(ReportService.LockedEdition::id).toList());
+        } finally {
+            finishCheck.countDown();
+            service.close();
+        }
+    }
+
+    @Test public void openingTheShelfPublishesAnEligibleReportBeforeReturningComplete() throws Exception {
+        var root = root();
+        var store = new WeekStore(root, ZONE);
+        store.initialize();
+        appendListening(store);
+        var bytes = bundle("已发行");
+        var release = release("v1", bytes);
+        var preview = new ReportRelease(release.id(), "v1", release("v1", coverBundle()).sha256(), true);
+        var catalog = new AtomicReference<>(index(preview));
+        var requests = new CopyOnWriteArrayList<String>();
+        var service = new ReportService(root, CLOCK, new ReportResources(root, (name, limit) -> {
+            requests.add(name);
+            if (name.equals("index.tsv")) return catalog.get();
+            if (name.equals(release.bundleName())) return bytes;
+            throw new IOException("Unexpected resource " + name);
+        }));
+        try {
+            service.start(ZONE);
+            await(() -> service.due(CLOCK.millis()));
+            service.prepare(store, CLOCK.millis());
+            await(() -> service.collection().locked().stream().anyMatch(ReportService.LockedEdition::settled));
+            catalog.set(index(release, preview));
+            requests.clear();
+
+            var updated = service.refreshResources(ignored -> {}).get(3, TimeUnit.SECONDS);
+            assertTrue(updated.complete());
+            assertEquals(List.of("index.tsv", release.bundleName()), requests);
+            assertEquals(release, service.collection().reports().getFirst().release());
+            assertTrue(service.collection().locked().isEmpty());
+        } finally {
+            service.close();
         }
     }
 
@@ -442,10 +549,13 @@ public class ReportResourcesTest {
         return new ReportRelease("2026-12", version, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bundle)));
     }
 
-    private static byte[] index(ReportRelease release) {
-        return ("echo-reports-v1\n" + (release.coverOnly() ? "#cover\t" : "") + release.id()
-                + "\t" + release.version() + "\t" + release.sha256() + "\n")
-                .getBytes(StandardCharsets.UTF_8);
+    private static byte[] index(ReportRelease... releases) {
+        var index = new StringBuilder("echo-reports-v1\n");
+        for (var release : releases) {
+            if (release.coverOnly()) index.append("#cover\t");
+            index.append(release.id()).append('\t').append(release.version()).append('\t').append(release.sha256()).append('\n');
+        }
+        return index.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private static Path root() throws IOException {

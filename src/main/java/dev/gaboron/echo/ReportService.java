@@ -15,6 +15,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
 import static java.nio.file.StandardOpenOption.*;
@@ -40,6 +41,8 @@ public final class ReportService {
         static final Collection EMPTY = new Collection(List.of(), Set.of(), List.of(), Map.of());
     }
 
+    public record ResourceUpdate(Map<ReportRelease, ReportAssets> assets, boolean complete) {}
+
     private record Saved(ListeningReport report, ReportHistory history) {}
 
     private final Path root;
@@ -61,6 +64,7 @@ public final class ReportService {
     private final Map<ReportRelease, ReportModule<ReportProgram>> modules = new HashMap<>();
     private final Map<ReportRelease, ReportModule<ReportCoverMotion>> coverModules = new HashMap<>();
     private final AtomicBoolean progressRequested = new AtomicBoolean();
+    private final CompletableFuture<ZoneId> catalogZone = new CompletableFuture<>();
     private volatile Collection collection = Collection.EMPTY;
     private volatile long nextCheck = NEVER;
     private volatile boolean preparing;
@@ -152,12 +156,79 @@ public final class ReportService {
         }
     }
 
+    public CompletableFuture<ResourceUpdate> refreshResources(IntConsumer progress) {
+        return catalogZone.thenCompose(zone -> resources.refreshIndex().thenComposeAsync(ignored -> {
+            var releases = shelfResources(clock.millis());
+            progress.accept(15);
+            return downloadShelfResources(releases, progress).thenApplyAsync(assets -> {
+                boolean complete = finishResourceUpdate(zone, assets) && assets.size() == releases.size();
+                return new ResourceUpdate(Map.copyOf(assets), complete);
+            }, worker);
+        }, worker));
+    }
+
+    private Set<ReportRelease> shelfResources(long time) {
+        var releases = new LinkedHashSet<ReportRelease>();
+        for (var report : collection.reports()) {
+            var release = availableRelease(report, time);
+            if (release != null) releases.add(release);
+        }
+        for (var locked : collection.locked()) {
+            var ready = settled.get(locked.id());
+            var official = ready == null ? null : availableRelease(ready.report(), time);
+            var release = official != null ? official : locked.cover();
+            if (release != null) releases.add(release);
+        }
+        return releases;
+    }
+
+    private ReportRelease availableRelease(ListeningReport report, long time) {
+        if (report.release() != null) return report.release();
+        var edition = editions.get(report.id());
+        return edition != null && time >= edition.releaseMillis(report.calendarZone()) ? edition.resources() : null;
+    }
+
+    private CompletableFuture<Map<ReportRelease, ReportAssets>> downloadShelfResources(
+            Set<ReportRelease> releases, IntConsumer progress) {
+        Map<ReportRelease, ReportAssets> assets = new LinkedHashMap<>();
+        CompletableFuture<Map<ReportRelease, ReportAssets>> downloads = CompletableFuture.completedFuture(assets);
+        int count = 0;
+        for (var release : releases) {
+            int percent = 15 + 75 * ++count / releases.size();
+            downloads = downloads.thenCompose(result -> resources.request(release, true).handle((bundle, failure) -> {
+                if (bundle != null && (release.coverOnly() || bundle.hasBody())) result.put(release, bundle);
+                progress.accept(percent);
+                return result;
+            }));
+        }
+        return downloads;
+    }
+
+    private boolean finishResourceUpdate(ZoneId zone, Map<ReportRelease, ReportAssets> assets) {
+        long time = clock.millis();
+        boolean complete = true;
+        for (var ready : List.copyOf(settled.values())) {
+            var id = ready.report().id();
+            if (assets.containsKey(availableRelease(ready.report(), time))) {
+                retry.remove(id);
+                publishIfReady(ready, time);
+                if (settled.containsKey(id)) complete = false;
+            }
+        }
+        for (var release : assets.keySet()) {
+            if (!release.coverOnly()) pinLegacy(release);
+        }
+        updateShelf(zone, time);
+        return complete;
+    }
+
     void start(ZoneId zone) {
         submit(() -> {
             loadCollection();
             updateShelf(zone, clock.millis());
         });
-        resources.followIndex(latest -> submit(() -> updateCatalog(latest, zone)));
+        resources.followIndex(latest -> CompletableFuture.runAsync(() -> updateCatalog(latest, zone), worker));
+        catalogZone.complete(zone);
     }
 
     interface Catalog {
@@ -245,6 +316,7 @@ public final class ReportService {
     }
 
     void close() {
+        catalogZone.cancel(false);
         resources.close();
         pageWorker.shutdownNow();
         worker.shutdownNow();

@@ -24,7 +24,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,9 +51,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +72,9 @@ import dev.gaboron.echo.ReportAssets
 import dev.gaboron.echo.ReportRelease
 import dev.gaboron.echo.ReportService
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.function.Supplier
@@ -87,13 +94,16 @@ internal data class ReportCover(
 internal const val REPORT_CARD_RATIO = 9f / 16f
 
 @Composable
-internal fun rememberReportCollection(service: ReportService): State<ReportService.Collection> =
-    produceState(service.collection(), service) {
+internal fun rememberReportCollection(service: ReportService): MutableState<ReportService.Collection> {
+    val collection = remember(service) { mutableStateOf(service.collection()) }
+    LaunchedEffect(service) {
         while (isActive) {
-            value = service.collection()
+            collection.value = service.collection()
             delay(500)
         }
     }
+    return collection
+}
 
 @Composable
 internal fun ReportsHome(
@@ -108,7 +118,7 @@ internal fun ReportsHome(
             delay(750)
         }
     }
-    val collection by rememberReportCollection(service)
+    var collection by rememberReportCollection(service)
     val unread = collection.unread()
     LaunchedEffect(visible, unread, service) {
         if (visible) service.acknowledge(unread)
@@ -125,17 +135,43 @@ internal fun ReportsHome(
         if (!visible) opened = null
     }
     val designs = remember(service) { mutableStateMapOf<ReportRelease, ReportEditionDesign>() }
+    fun registerDesign(release: ReportRelease, assets: ReportAssets) {
+        designs.getOrPut(release) {
+            ReportEditionDesign(assets) { service.requestCoverMotion(release).handle { motion, _ -> motion }.await() }
+        }
+    }
+    val updateProgress = remember(service, visible) { MutableStateFlow(if (visible) 0 else null) }
+    val updatePercent by updateProgress.collectAsState()
+    var updateFailed by remember(service, visible) { mutableStateOf(false) }
+    var updateApplied by remember(service, visible) { mutableStateOf(false) }
+    LaunchedEffect(service, visible) {
+        if (!visible) return@LaunchedEffect
+        try {
+            val result = service.refreshResources { updateProgress.value = it }.await()
+            updateProgress.value = 95
+            result.assets().forEach(::registerDesign)
+            collection = service.collection()
+            updateFailed = !result.complete()
+            updateApplied = true
+        } catch (_: Exception) {
+            coroutineContext.ensureActive()
+            updateFailed = true
+            updateProgress.value = null
+        }
+    }
+    if (updateApplied) {
+        SideEffect {
+            updateProgress.value = null
+            updateApplied = false
+        }
+    }
     val loadedDesigns = designs.toMap()
     val loadDesign: suspend (ReportRelease) -> Boolean = remember(service) {
         { release ->
             val artwork = suspendCancellableCoroutine<ReportAssets?> { continuation ->
                 service.requestAssets(release).whenComplete { assets, _ -> continuation.resume(assets) }
             }
-            if (artwork != null) designs[release] = ReportEditionDesign(artwork) {
-                suspendCancellableCoroutine { continuation ->
-                    service.requestCoverMotion(release).whenComplete { motion, _ -> continuation.resume(motion) }
-                }
-            }
+            if (artwork != null) registerDesign(release, artwork)
             artwork != null
         }
     }
@@ -151,6 +187,8 @@ internal fun ReportsHome(
     }
     ReportsOverview(
         status, monthlyCovers, yearlyCovers, Modifier.padding(padding),
+        updatePercent = updatePercent,
+        updateFailed = updateFailed,
         openedId = opened?.card?.id,
         playCoverMotion = visible && opened == null,
         loadDesign = loadDesign,
@@ -237,6 +275,8 @@ internal fun ReportsOverview(
     monthly: List<ReportCover>,
     yearly: List<ReportCover>,
     modifier: Modifier = Modifier,
+    updatePercent: Int?,
+    updateFailed: Boolean,
     openedId: String?,
     playCoverMotion: Boolean,
     loadDesign: suspend (ReportRelease) -> Boolean,
@@ -257,7 +297,7 @@ internal fun ReportsOverview(
                 ReportSection("年度报告", yearly, openedId, viewport, playCoverMotion, loadDesign, onOpen)
             }
         }
-        CaptureFooter(status)
+        CaptureFooter(status, updatePercent, updateFailed)
     }
 }
 
@@ -400,7 +440,7 @@ private fun ShelfCard(
 }
 
 @Composable
-private fun CaptureFooter(status: CaptureStatus) {
+private fun CaptureFooter(status: CaptureStatus, updatePercent: Int?, updateFailed: Boolean) {
     val label = when (status) {
         CaptureStatus.STARTING -> "正在启动统计"
         CaptureStatus.RECORDING -> "正常统计中"
@@ -408,9 +448,9 @@ private fun CaptureFooter(status: CaptureStatus) {
         CaptureStatus.FAILED -> "统计异常"
         CaptureStatus.STOPPED -> "统计已停止"
     }
-    Box(
+    Column(
         Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
-        contentAlignment = Alignment.CenterEnd
+        horizontalAlignment = Alignment.End
     ) {
         Text(
             label,
@@ -418,5 +458,21 @@ private fun CaptureFooter(status: CaptureStatus) {
             color = if (status == CaptureStatus.FAILED) SaltTheme.colors.error else SaltTheme.colors.subText,
             style = SaltTheme.textStyles.sub
         )
+        if (updatePercent != null) {
+            Text(
+                "正在更新资源...${updatePercent}%",
+                Modifier.semantics { progressBarRangeInfo = ProgressBarRangeInfo(updatePercent.toFloat(), 0f..100f) },
+                color = SaltTheme.colors.subText,
+                style = SaltTheme.textStyles.sub
+            )
+        } else if (updateFailed) {
+            Text(
+                "资源更新未完成，重新打开页面重试",
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = SaltTheme.colors.error,
+                style = SaltTheme.textStyles.sub,
+                textAlign = TextAlign.End
+            )
+        }
     }
 }
