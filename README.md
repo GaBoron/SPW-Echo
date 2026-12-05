@@ -4,14 +4,13 @@
 
 - `editions/month/YYYY-MM/` 和 `editions/year/YYYY/` 放置正在编辑的资源。
 - 每期需要 UTF-8 编码的 `edition.properties` 和 9:16 的 `cover.webp`，建议分辨率为 540 × 960。
-- 在 `edition.properties` 设置 `motion.effect=falling-leaves` 可启用实时绘制的橘叶动画。
+- 代码绘制的动态封面使用 `cover.jar`，由对应期号的 `programs/<期号>/src/cover/` 提供源码。
 - 使用透明帧图时，在 `edition.properties` 设置 `motion.frames`、`motion.columns` 和 `motion.frameMillis`。`motion.webp` 的 9:16 帧从左到右排列，再换行。每期可选一种封面动画。
 - 正文和统计代码编译为 `program.jar`，放在当期目录根部。代码专用的字体、图片等资源可以随 JAR 放在类路径上。
 
 ```properties
 schema=1
-cover.title=26Dec
-motion.effect=falling-leaves
+cover.title=封面标题
 ```
 
 ## 本地预览
@@ -26,18 +25,22 @@ Set-Location '../SPW Echo Reports'
 
 默认从相邻的 `SPW Echo` 目录读取插件源码。插件目录使用其他位置或名称时，调用该目录里的 Gradle Wrapper 并用 `-PechoPluginDir` 指定源码路径。macOS 和 Linux 在报告目录运行 `'../SPW Echo/gradlew' -p . run`。
 
-默认使用 `2026-12` 和模拟记录。打开窗口后可切换静态封面、动态封面和 Compose 正文。正文支持翻页和重新统计。动态封面在窗口有焦点时播放。
+默认选择编辑目录中按期号排序最新的报告和模拟记录。用 `-PpreviewPeriod` 指定期号，格式为 `YYYY-MM` 或 `YYYY`。打开窗口后可切换静态封面、动态封面和 Compose 正文。正文支持翻页和重新统计。动态封面在窗口有焦点时播放，可用 `-PpreviewFace=motion` 直接打开。
+
+以下示例中的变量分别代表年报期号、月报期号、周记录文件和已有的正文程序路径。
 
 ```powershell
 # 以 Echo 本地记录目录预览年报
-& '../SPW Echo/gradlew.bat' -p . run -PpreviewPeriod=2026 "-PpreviewEcho=$env:LOCALAPPDATA/SPW Echo"
+& '../SPW Echo/gradlew.bat' -p . run "-PpreviewPeriod=$year" "-PpreviewEcho=$env:LOCALAPPDATA/SPW Echo"
 
 # 从单个周文件计算月报并预览已有的程序 JAR
-& '../SPW Echo/gradlew.bat' -p . run -PpreviewPeriod=2026-12 `
-    '-PpreviewEcho=D:/Echo/2026-11-30.echo' '-PpreviewProgram=D:/Report/program.jar'
+& '../SPW Echo/gradlew.bat' -p . run "-PpreviewPeriod=$month" `
+    "-PpreviewEcho=$weekFile" "-PpreviewProgram=$programJar"
 ```
 
 `previewEcho` 接受周记录目录或保留 `YYYY-MM-DD.echo` 文件名的单个文件。预览以只读方式打开记录，并沿用记录旁 `calendar-zone` 中的时区。备份缺少该文件时使用系统时区，也可以用 `-PpreviewZone=Asia/Shanghai` 明确指定统计时区。
+
+编写动态封面时，在 `programs/<期号>/src/cover/` 的 `kotlin/` 中实现 `ReportCoverMotion`，并在 `resources/META-INF/services/dev.gaboron.echo.reportapi.ReportCoverMotion` 注册一个公开无参实现。`Overlay()` 返回叠加在静态封面上的 Compose 绘制修饰符。预览会编译当期源码，也可读取当期素材目录内已有的 `cover.jar`。
 
 窗口的「数据」菜单提供典型记录、单次播放和空记录。用 `-PpreviewCases=D:/EchoCases` 可以添加自定义场景。`EchoCases` 下每个直接子目录是一组周记录，子目录名用作场景名。切换数据后重新统计并保留当前页序号。若新结果页数较少，显示可用的最后一页。
 
@@ -68,10 +71,10 @@ Set-Location '../SPW Echo Reports'
 
 ## 发行
 
-如果周期结束前封面仍在制作，可以先在索引添加一行 `#period<TAB>2026-12`，其中 `<TAB>` 为实际制表符。这样 Echo 可以按期结算已经登记的报告。
+如果周期结束前封面仍在制作，可以先在索引添加一行 `#period<TAB><期号>`，其中 `<TAB>` 为实际制表符。这样 Echo 可以按期结算已经登记的报告。
 
-封面完成后运行 `python package.py 2026-12 v2 --cover`。脚本打包封面配置与所用素材，输出到 `covers/`，并更新索引中的 `#cover` 行。
+代码绘制的封面可以用 `previewCoverJar` 编译，将 `build/report-preview/preview/<期号>/cover.jar` 放入当期素材目录。封面完成后运行 `python package.py <期号> <封面版本> --cover`。脚本打包封面配置与所用素材，输出到 `covers/`，并更新索引中的 `#cover` 行。
 
-正文和统计程序完成后，将 `program.jar` 放入当期素材目录，再运行 `python package.py 2026-12 v2`。正式资源输出到 `releases/` 并更新正式发行行。默认次月或次年结算后可入藏。需要延后发行时，可在版本后传入不带时区的 ISO 本地时间，例如 `2027-01-03T09:00`。
+正文和统计程序完成后，将 `program.jar` 放入当期素材目录，再运行 `python package.py <期号> <报告版本>`。正式资源输出到 `releases/` 并更新正式发行行。默认次月或次年结算后可入藏。需要延后发行时，可在版本后传入格式为 `YYYY-MM-DDTHH:mm` 的本地时间。
 
 封面与正式报告独立编号。将新 ZIP 和索引放在同一次提交中，并保留旧版本 ZIP，供既有收藏下载和恢复。

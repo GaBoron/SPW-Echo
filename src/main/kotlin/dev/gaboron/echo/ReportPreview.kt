@@ -44,6 +44,7 @@ import com.moriafly.salt.ui.SaltConfigs
 import com.moriafly.salt.ui.SaltTheme
 import dev.gaboron.echo.previewapi.PreviewNumber
 import dev.gaboron.echo.previewapi.ReportPreviewControls
+import dev.gaboron.echo.reportapi.ReportCoverMotion
 import dev.gaboron.echo.reportapi.ReportPage
 import dev.gaboron.echo.reports.ReportCoverImage
 import dev.gaboron.echo.reports.programPage
@@ -66,6 +67,11 @@ fun main() {
     val period = System.getProperty("echo.preview.period")
     val edition = ReportEdition.create(period, "", null)
     val artwork = Path.of(System.getProperty("echo.preview.artwork"))
+    val coverPath = System.getProperty("echo.preview.cover")?.let { Path.of(it) }
+    val faceName = System.getProperty("echo.preview.face", "static")
+    val initialFace = requireNotNull(Face.entries.find { it.name.equals(faceName, ignoreCase = true) }) {
+        "Use static, motion or body for -PpreviewFace."
+    }
     val history = System.getProperty("echo.preview.history")?.let { Path.of(it) }
     val cases = System.getProperty("echo.preview.cases")?.let { Path.of(it) }
     val sources = previewSources(history, cases)
@@ -74,25 +80,30 @@ fun main() {
     val controlsPath = System.getProperty("echo.preview.controls")?.let { Path.of(it) }
     val example = java.lang.Boolean.getBoolean("echo.preview.example")
     val module = previewResult { ReportModule.open(program) }
-    module.getOrNull().use { report ->
-        val controlsLoader = report?.let { loaded ->
-            controlsPath?.let { URLClassLoader(arrayOf(it.toUri().toURL()), loaded.loader()) }
-        }
-        controlsLoader.use {
-            val controls = previewResult { loadControls(controlsPath, controlsLoader) }
-            PreviewApplication(
-                period = period,
-                sources = sources,
-                programLabel = if (example) "示例正文" else program.fileName.toString(),
-                readArtwork = { ReportAssets.read(artwork) },
-                calculate = { source ->
-                    val input = previewInput(edition, source, zone)
-                    module.getOrThrow().provider().get().calculate(input)
-                },
-                readPages = { result -> java.util.List.copyOf(module.getOrThrow().provider().get().pages(result)) },
-                readNumbers = { page, result -> controls.getOrThrow()?.numbers(page, result).orEmpty() },
-                hasControls = controls.isFailure || controls.getOrNull() != null
-            )
+    val cover = previewResult { coverPath?.let { ReportModule.open(it, ReportCoverMotion::class.java) } }
+    cover.getOrNull().use {
+        module.getOrNull().use { report ->
+            val controlsLoader = report?.let { loaded ->
+                controlsPath?.let { URLClassLoader(arrayOf(it.toUri().toURL()), loaded.loader()) }
+            }
+            controlsLoader.use {
+                val controls = previewResult { loadControls(controlsPath, controlsLoader) }
+                PreviewApplication(
+                    period = period,
+                    initialFace = initialFace,
+                    sources = sources,
+                    programLabel = if (example) "示例正文" else program.fileName.toString(),
+                    readArtwork = { ReportAssets.read(artwork) },
+                    readMotion = { cover.getOrThrow()?.provider()?.get() },
+                    calculate = { source ->
+                        val input = previewInput(edition, source, zone)
+                        module.getOrThrow().provider().get().calculate(input)
+                    },
+                    readPages = { result -> java.util.List.copyOf(module.getOrThrow().provider().get().pages(result)) },
+                    readNumbers = { page, result -> controls.getOrThrow()?.numbers(page, result).orEmpty() },
+                    hasControls = controls.isFailure || controls.getOrNull() != null
+                )
+            }
         }
     }
 }
@@ -108,9 +119,11 @@ private fun loadControls(path: Path?, loader: URLClassLoader?): ReportPreviewCon
 
 private fun PreviewApplication(
     period: String,
+    initialFace: Face,
     sources: List<PreviewSource>,
     programLabel: String,
     readArtwork: () -> ReportAssets,
+    readMotion: () -> ReportCoverMotion?,
     calculate: (PreviewSource) -> ByteArray,
     readPages: (ByteArray) -> List<ReportPage>,
     readNumbers: (Int, ByteArray) -> List<PreviewNumber>,
@@ -125,32 +138,41 @@ private fun PreviewApplication(
             primary = Color(0xFFADC2EC), background = Color(0xFF181D27),
             surface = Color(0xFF252D3B), onSurface = Color(0xFFE5EBF5)
         )) {
-            PreviewWindow(sources, programLabel, readArtwork, calculate, readPages, readNumbers, hasControls)
+            PreviewWindow(initialFace, sources, programLabel, readArtwork, readMotion, calculate, readPages, readNumbers,
+                hasControls)
         }
     }
 }
 
 @Composable
 private fun PreviewWindow(
+    initialFace: Face,
     sources: List<PreviewSource>,
     programLabel: String,
     readArtwork: () -> ReportAssets,
+    readMotion: () -> ReportCoverMotion?,
     calculate: (PreviewSource) -> ByteArray,
     readPages: (ByteArray) -> List<ReportPage>,
     readNumbers: (Int, ByteArray) -> List<PreviewNumber>,
     hasControls: Boolean
 ) {
-    var face by remember { mutableStateOf(Face.Static) }
+    var face by remember { mutableStateOf(initialFace) }
     var selectedPage by remember { mutableIntStateOf(0) }
     var source by remember { mutableStateOf(sources.first()) }
     var calculation by remember { mutableIntStateOf(0) }
     var assets by remember { mutableStateOf<Result<ReportAssets>?>(null) }
+    var coverMotion by remember { mutableStateOf<Result<ReportCoverMotion?>?>(null) }
     var calculated by remember(source, calculation) { mutableStateOf<Result<ByteArray>?>(null) }
     var edited by remember(source) { mutableStateOf<ByteArray?>(null) }
     val result = edited ?: calculated?.getOrNull()
     var pages by remember(result) { mutableStateOf<Result<List<ReportPage>>?>(null) }
     LaunchedEffect(Unit) {
         assets = withContext(Dispatchers.IO) { previewResult(readArtwork) }
+    }
+    LaunchedEffect(face) {
+        if (face == Face.Motion && coverMotion == null) {
+            coverMotion = withContext(Dispatchers.IO) { previewResult(readMotion) }
+        }
     }
     LaunchedEffect(source, calculation) {
         val selection = source
@@ -207,7 +229,11 @@ private fun PreviewWindow(
                                 assets == null -> PreviewNotice("正在加载封面…")
                                 artwork == null -> PreviewNotice("封面加载失败\n${assets?.exceptionOrNull()?.message}")
                                 face == Face.Motion && !artwork.hasMotion() -> PreviewNotice("该期没有动态封面")
-                                else -> remember(artwork) { ReportCoverImage(artwork) }.Draw(face == Face.Motion)
+                                face == Face.Motion && coverMotion?.isFailure == true ->
+                                    PreviewNotice("动态封面加载失败\n${coverMotion?.exceptionOrNull()?.message}")
+                                else -> remember(artwork, coverMotion) {
+                                    ReportCoverImage(artwork) { coverMotion?.getOrNull() }
+                                }.Draw(face == Face.Motion)
                             }
                         }
                     }

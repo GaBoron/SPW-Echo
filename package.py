@@ -9,6 +9,19 @@ from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
 HEADER = "echo-reports-v1"
+
+
+def require_provider(path, service_type):
+    service = "META-INF/services/dev.gaboron.echo.reportapi." + service_type
+    try:
+        with ZipFile(path) as jar:
+            providers = [line.partition("#")[0].strip() for line in jar.read(service).decode("utf-8").splitlines()]
+    except (OSError, BadZipFile, KeyError, UnicodeError):
+        parser.error(f"{path.name} must register one {service_type}")
+    if sum(bool(provider) for provider in providers) != 1:
+        parser.error(f"{path.name} must register one {service_type}")
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("period")
 parser.add_argument("version")
@@ -39,27 +52,25 @@ if not all((source / file).is_file() for file in ("edition.properties", "cover.w
 
 manifest = (source / "edition.properties").read_text(encoding="utf-8")
 artwork = ["cover.webp"]
-effects = re.findall(r"^[ \t]*motion\.effect[ \t]*[:=][ \t]*(.*)$", manifest, re.MULTILINE)
 has_sheet = re.search(r"^[ \t]*motion\.frames[ \t]*[:=]", manifest, re.MULTILINE) is not None
-if effects and (effects != ["falling-leaves"] or has_sheet):
-    parser.error("motion.effect must be falling-leaves and cannot be combined with motion.frames")
+cover_program = source / "cover.jar"
+if (ROOT / "programs" / args.period / "src" / "cover").is_dir() and not cover_program.is_file():
+    parser.error("build cover.jar from the edition's cover sources and place it in the edition directory")
+if cover_program.is_file():
+    if has_sheet:
+        parser.error("use one motion source, cover.jar or motion.frames")
+    require_provider(cover_program, "ReportCoverMotion")
+    artwork.append(cover_program.name)
 if has_sheet:
     if not (source / "motion.webp").is_file():
         parser.error("motion.frames requires motion.webp")
     artwork.append("motion.webp")
 
 if args.cover:
-    fields = re.compile(r"^\s*(schema|cover\.title|motion\.(effect|frames|columns|frameMillis))\s*[:=]")
+    fields = re.compile(r"^\s*(schema|cover\.title|motion\.(frames|columns|frameMillis))\s*[:=]")
     manifest = "\n".join(line for line in manifest.splitlines() if fields.match(line)) + "\n"
 else:
-    service = "META-INF/services/dev.gaboron.echo.reportapi.ReportProgram"
-    try:
-        with ZipFile(source / "program.jar") as program:
-            providers = [line.partition("#")[0].strip() for line in program.read(service).decode("utf-8").splitlines()]
-            if sum(bool(provider) for provider in providers) != 1:
-                parser.error("program.jar must register one ReportProgram")
-    except (OSError, BadZipFile, KeyError, UnicodeError):
-        parser.error("official release requires program.jar with a registered ReportProgram")
+    require_provider(source / "program.jar", "ReportProgram")
     artwork.append("program.jar")
     artwork.extend(file.relative_to(source).as_posix() for file in sorted((source / "pages").glob("*.webp")) if file.is_file())
 

@@ -33,7 +33,6 @@ kotlin.sourceSets.main {
         "dev/gaboron/echo/previewapi/**",
         "dev/gaboron/echo/reportapi/**",
         "dev/gaboron/echo/reports/CompiledReportPage.kt",
-        "dev/gaboron/echo/reports/FallingLeafMotion.kt",
         "dev/gaboron/echo/reports/ReportCoverImage.kt",
         "dev/gaboron/echo/reports/ReportEditionDesign.kt"
     )
@@ -52,7 +51,11 @@ dependencies {
 }
 application { mainClass.set("dev.gaboron.echo.ReportPreviewKt") }
 
-val period = providers.gradleProperty("previewPeriod").orElse("2026-12").get()
+val availableEditions = listOf("month", "year").flatMap { kind ->
+    file("editions/$kind").listFiles().orEmpty().filter { it.resolve("edition.properties").isFile }
+}
+val period = providers.gradleProperty("previewPeriod").orNull
+    ?: requireNotNull(availableEditions.maxOfOrNull { it.name }) { "No report editions available for preview." }
 require(Regex("[0-9]{4}(-(0[1-9]|1[0-2]))?").matches(period)) { "Use YYYY or YYYY-MM for -PpreviewPeriod." }
 extra["previewPeriod"] = period
 val edition = file("editions/${if (period.length == 4) "year" else "month"}/$period")
@@ -60,10 +63,33 @@ val authoredSources = file("programs/$period/src/main").isDirectory
 val existingProgram = providers.gradleProperty("previewProgram").orNull?.let { file(it) }
     ?: edition.resolve("program.jar").takeIf { !authoredSources && it.isFile }
 val existingControls = providers.gradleProperty("previewControls").orNull?.let { file(it) }
+val coverSource = file("programs/$period/src/cover")
+val cover = sourceSets.create("cover") {
+    java.setSrcDirs(listOf(coverSource.resolve("java")))
+    resources.setSrcDirs(listOf(coverSource.resolve("resources")))
+}
+kotlin.sourceSets.named("cover") { kotlin.setSrcDirs(listOf(coverSource.resolve("kotlin"))) }
+configurations[cover.compileOnlyConfigurationName].extendsFrom(configurations.implementation.get())
+dependencies.add(cover.compileOnlyConfigurationName, sourceSets.main.get().output)
+
+sourceSets.test { java.setSrcDirs(listOf("test/$period/java")) }
+dependencies {
+    testImplementation(cover.output)
+    testImplementation("junit:junit:4.13.2")
+}
+
+val previewCover = tasks.register<Jar>("previewCoverJar") {
+    from(cover.output)
+    destinationDirectory.set(layout.buildDirectory.dir("preview/$period"))
+    archiveFileName.set("cover.jar")
+}
+val coverJar = if (coverSource.isDirectory) previewCover.flatMap { it.archiveFile }
+    else providers.provider { layout.projectDirectory.file("${edition.relativeTo(projectDir).invariantSeparatorsPath}/cover.jar") }
 
 // Give the production asset reader a local view of the current artwork. Release files and index stay outside this task.
 val previewArtwork = tasks.register<Zip>("previewArtwork") {
     from(edition) { include("edition.properties", "cover.webp", "motion.webp", "pages/**") }
+    from(coverJar)
     destinationDirectory.set(layout.buildDirectory.dir("preview/$period"))
     archiveFileName.set("artwork.zip")
 }
@@ -80,6 +106,9 @@ tasks.named<JavaExec>("run") {
         val program = existingProgram ?: layout.buildDirectory.file("preview-program/libs/program.jar").get().asFile
         systemProperty("echo.preview.period", period)
         systemProperty("echo.preview.artwork", previewArtwork.get().archiveFile.get().asFile.absolutePath)
+        val coverFile = coverJar.get().asFile
+        if (coverFile.isFile) systemProperty("echo.preview.cover", coverFile.absolutePath)
+        providers.gradleProperty("previewFace").orNull?.let { systemProperty("echo.preview.face", it) }
         systemProperty("echo.preview.program", program.absolutePath)
         val controls = existingControls ?: if (existingProgram == null) {
             layout.buildDirectory.file("preview-program/libs/preview-controls.jar").get().asFile
