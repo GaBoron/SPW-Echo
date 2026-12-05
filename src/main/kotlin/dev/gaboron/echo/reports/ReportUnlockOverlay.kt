@@ -73,7 +73,9 @@ internal fun ReportService.LockedEdition.unlock(): ReportUnlock {
 
 @Composable
 internal fun BoxScope.ReportUnlockOverlay(unlock: ReportUnlock) {
-    BoxWithConstraints(Modifier.matchParentSize().clearAndSetSemantics {}) {
+    BoxWithConstraints(
+        Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.38f)).clearAndSetSemantics {}
+    ) {
         val density = LocalDensity.current
         unlock.nextLevel?.let { next ->
             val diameter = (maxWidth * 0.64f).coerceAtMost(144.dp)
