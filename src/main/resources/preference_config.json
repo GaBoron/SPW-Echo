@@ -1,0 +1,26 @@
+{
+  "configs": [
+    {
+      "title": "收藏报告",
+      "config": "echo.json",
+      "preferences": [
+        {
+          "type": "list",
+          "key": "report_portrait_source",
+          "title": "联网补全艺人头像",
+          "summary": "联网时会用艺人标识或曲名及艺人署名核对头像。国内网络可选择网易云音乐。",
+          "entries": ["关闭联网，使用本地图片", "网易云音乐", "MusicBrainz 与 Wikimedia Commons"],
+          "entry_values": ["local", "netease", "commons"],
+          "default_value": "netease"
+        },
+        {
+          "type": "button",
+          "title": "查看本地图片署名",
+          "summary": "打开报告目录。公开肖像的署名文件位于各期的图片目录中。",
+          "arrow_type": "none",
+          "on_click": "dev.gaboron.echo.EchoArtworkActions.openCreditsFolder"
+        }
+      ]
+    }
+  ]
+}

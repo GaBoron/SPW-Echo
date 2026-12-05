@@ -16,6 +16,8 @@
 
 收听周文件、`reports` 目录的报告档案、`report-resources` 目录的资源版本均保存在本机。迁移已收藏报告时应同时复制档案和资源目录。
 
+使用个人图片的报告可实现 `ReportArtworkProgram`。缩图随期号保存在 `reports` 下的 `<期号>.artwork` 目录。自备艺人肖像可放在 Echo 数据目录的 `artist-portraits` 中，以 MusicBrainz 艺人标识或完整艺人署名命名为 `.jpg`。Echo 默认用网易云音乐补全缺少的头像，可在 SPW 的 Echo 插件配置修改来源或关闭联网。离线时可继续读已保存的缩图，公开肖像的来源文件也保存在该目录。报告程序应处理缺图。
+
 ## 编写报告
 
 运行 `./gradlew reportSdkJar` 生成 `build/libs/spw-echo-report-sdk-0.1.0.jar`。在 `reports` 分支的 `example/` 可以编译最小示例，具体命令见该分支的 README。

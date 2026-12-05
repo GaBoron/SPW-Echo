@@ -8,6 +8,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 public final class EchoPlugin extends SpwPlugin {
     static volatile EchoRuntime active;
@@ -69,7 +70,11 @@ public final class EchoPlugin extends SpwPlugin {
                     return WorkshopApi.library().getCoverById(id).thenApplyAsync(
                             bytes -> bytes == null ? null : Track.fingerprint(bytes));
                 }
-            });
+
+                @Override public CompletionStage<byte[]> coverBytes(String id) {
+                    return WorkshopApi.library().getCoverById(id).thenApplyAsync(ReportImageCodec::standardImage);
+                }
+            }, portraitSource());
             nativePlayback = new NativePlaybackCapture(context.getSpwVersion(), runtime);
             nativeLibrary = new NativeLibraryCapture(context.getSpwVersion(), runtime, nativePlayback);
             var next = runtime;
@@ -93,6 +98,23 @@ public final class EchoPlugin extends SpwPlugin {
             Runtime.getRuntime().addShutdownHook(shutdownHook);
             sidebar = EchoSidebar.install(context.getSpwVersion(), context.getPluginId(), dataDirectory,
                     next::status, next.reports());
+        }
+    }
+
+    private static Supplier<String> portraitSource() {
+        try {
+            var config = WorkshopApi.manager().createConfigManager().getConfig("echo.json");
+            return () -> {
+                try {
+                    config.reload();
+                    var source = config.get("report_portrait_source", "netease");
+                    return source == null ? "netease" : source;
+                } catch (RuntimeException | LinkageError failure) {
+                    return "local";
+                }
+            };
+        } catch (RuntimeException | LinkageError failure) {
+            return () -> "local";
         }
     }
 

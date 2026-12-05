@@ -18,6 +18,7 @@ dependencies {
     compileOnly("com.github.Moriafly.spw-workshop-api:spw-workshop-api:0.1.0-dev24") { isTransitive = false }
     compileOnly("org.pf4j:pf4j:3.12.0")
     compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.4.20")
+    implementation("com.google.code.gson:gson:2.14.0")
     testImplementation("junit:junit:4.13.2")
 }
 configurations.runtimeClasspath { exclude(group = "org.jetbrains.kotlin") }

@@ -8,6 +8,7 @@ import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 final class EchoRuntime {
@@ -51,6 +52,7 @@ final class EchoRuntime {
         Track current();
         CompletionStage<List<Track>> library();
         CompletionStage<String> artwork(String id);
+        default CompletionStage<byte[]> coverBytes(String id) { return CompletableFuture.completedFuture(null); }
         default HostObservation.Sample observation() { return null; }
         default HostObservation audio(String resource) { return null; }
         default CompletionStage<List<HostObservation>> libraryObservations() {
@@ -59,10 +61,15 @@ final class EchoRuntime {
     }
 
     EchoRuntime(Path root, Map<String, String> environment, Host host) {
+        this(root, environment, host, () -> "local");
+    }
+
+    EchoRuntime(Path root, Map<String, String> environment, Host host, Supplier<String> portraitSource) {
         this.root = root;
         this.environment = environment;
         this.host = host;
-        reports = new ReportService(root, Clock.systemUTC());
+        reports = host == null ? new ReportService(root, Clock.systemUTC())
+                : new ReportService(root, Clock.systemUTC(), new ReportResources(root), host::coverBytes, portraitSource);
         worker = daemon(this::run, "echo-writer");
     }
 

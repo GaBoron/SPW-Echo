@@ -1,5 +1,6 @@
 package dev.gaboron.echo;
 
+import dev.gaboron.echo.reportapi.ReportArtworkProgram;
 import dev.gaboron.echo.reportapi.ReportCoverMotion;
 import dev.gaboron.echo.reportapi.ReportPage;
 import dev.gaboron.echo.reportapi.ReportProgram;
@@ -13,6 +14,8 @@ import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static java.nio.file.StandardOpenOption.*;
 
@@ -43,8 +46,11 @@ public final class ReportService {
     private final Path directory;
     private final Clock clock;
     private final ReportResources resources;
+    private final ReportPictures pictures;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().daemon().name("echo-reports").factory());
+    private final ExecutorService pageWorker = Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().daemon().name("echo-report-pages").factory());
     private final Map<String, ListeningReport> published = new HashMap<>();
     private final Set<String> archived = new HashSet<>();
     private final Set<String> unread = new HashSet<>();
@@ -65,10 +71,16 @@ public final class ReportService {
     }
 
     ReportService(Path root, Clock clock, ReportResources resources) {
+        this(root, clock, resources, id -> CompletableFuture.completedFuture(null), () -> "local");
+    }
+
+    ReportService(Path root, Clock clock, ReportResources resources, Function<String, CompletionStage<byte[]>> covers,
+                  Supplier<String> portraitSource) {
         this.root = root.toAbsolutePath().normalize();
         directory = this.root.resolve("reports");
         this.clock = clock;
         this.resources = resources;
+        pictures = new ReportPictures(this.root, covers, portraitSource);
     }
 
     public Collection collection() {
@@ -92,12 +104,21 @@ public final class ReportService {
         }
         return resources.request(report.release()).thenApplyAsync(ignored -> {
             try {
-                return List.copyOf(module(report.release()).provider().get().pages(report.resultBytes()));
+                return module(report.release()).provider().get();
             } catch (IOException | RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
                 LOG.log(System.Logger.Level.WARNING, "Could not prepare Echo report pages for " + id, failure);
                 throw new CompletionException(failure);
             }
-        }, worker);
+        }, worker).thenApplyAsync(program -> {
+            var result = report.resultBytes();
+            try {
+                return List.copyOf(program instanceof ReportArtworkProgram illustrated
+                        ? illustrated.pages(result, pictures.forEdition(id)) : program.pages(result));
+            } catch (RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
+                LOG.log(System.Logger.Level.WARNING, "Could not render Echo report pages for " + id, failure);
+                throw new CompletionException(failure);
+            }
+        }, pageWorker);
     }
 
     public CompletableFuture<ReportCoverMotion> requestCoverMotion(ReportRelease release) {
@@ -225,8 +246,10 @@ public final class ReportService {
 
     void close() {
         resources.close();
+        pageWorker.shutdownNow();
         worker.shutdownNow();
         worker.close();
+        pageWorker.close();
         closeModules(modules);
         closeModules(coverModules);
     }
@@ -367,7 +390,12 @@ public final class ReportService {
                 if (assets.hasProgram()) {
                     if (ready.history() == null) throw new IOException("Missing the original settled Echo history");
                     var input = ready.history().input(report, root);
-                    report = report.withResult(module(release).provider().get().calculate(input));
+                    var program = module(release).provider().get();
+                    var result = program.calculate(input);
+                    if (program instanceof ReportArtworkProgram illustrated) {
+                        illustrated.prepareArtwork(result, pictures.forEdition(id));
+                    }
+                    report = report.withResult(result);
                 }
                 var completed = new Saved(report, null);
                 save(completed, READY_SUFFIX);
