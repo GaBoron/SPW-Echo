@@ -31,7 +31,7 @@ public final class ReportService {
     private static final String READY_SUFFIX = ".ready";
 
     public record LockedEdition(String id, LocalDate start, int staticHours, int dynamicHours, boolean yearly,
-                                CoverTier attained, boolean settled, ReportRelease cover) {
+                                CoverTier attained, long listeningMs, boolean settled, ReportRelease cover) {
         public boolean needsProgress() {
             return !settled && attained != CoverTier.DYNAMIC;
         }
@@ -58,7 +58,7 @@ public final class ReportService {
     private final Map<String, ListeningReport> published = new HashMap<>();
     private final Set<String> archived = new HashSet<>();
     private final Set<String> unread = new HashSet<>();
-    private final Map<String, CoverTier> progress = new HashMap<>();
+    private final Map<String, Long> progress = new HashMap<>();
     private final Map<String, Saved> settled = new HashMap<>();
     private final Map<String, ReportProgress> progressReaders = new HashMap<>();
     private final Map<String, Long> retry = new HashMap<>();
@@ -396,7 +396,8 @@ public final class ReportService {
             if (ready == null) {
                 next = Math.min(next, eligibleAt(edition, zone, time));
                 if (inProgress(edition, zone, time)) {
-                    locked.add(locked(edition, progress.getOrDefault(id, CoverTier.NONE), false));
+                    long listeningMs = progress.getOrDefault(id, 0L);
+                    locked.add(locked(edition, edition.coverTier(listeningMs), listeningMs, false));
                 }
             }
         }
@@ -405,16 +406,16 @@ public final class ReportService {
             next = Math.min(next, publicationAt(ready));
             var edition = editions.get(report.id());
             if (edition == null) edition = ReportEdition.create(report.id(), "", null);
-            locked.add(locked(edition, report.coverTier(), true));
+            locked.add(locked(edition, report.coverTier(), report.listeningMs(), true));
         }
         locked.sort(Comparator.comparing(LockedEdition::start).reversed());
         publishCollection(List.copyOf(locked));
         nextCheck = next;
     }
 
-    private static LockedEdition locked(ReportEdition edition, CoverTier attained, boolean settled) {
+    private static LockedEdition locked(ReportEdition edition, CoverTier attained, long listeningMs, boolean settled) {
         return new LockedEdition(edition.id(), edition.start(), edition.staticHours(), edition.dynamicHours(),
-                edition.yearly(), attained, settled, edition.cover());
+                edition.yearly(), attained, listeningMs, settled, edition.cover());
     }
 
     private static long startsAt(ReportEdition edition, ZoneId zone) {
@@ -433,7 +434,7 @@ public final class ReportService {
 
     private void updateProgress(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files) {
         var id = edition.id();
-        if (progress.get(id) == CoverTier.DYNAMIC) return;
+        if (edition.coverTier(progress.getOrDefault(id, 0L)) == CoverTier.DYNAMIC) return;
         var relevant = editionFiles(edition, store, files);
         var reader = progressReaders.get(id);
         if (reader == null || !reader.stillValid(relevant)) {
@@ -441,9 +442,9 @@ public final class ReportService {
             progressReaders.put(id, reader);
         }
         try {
-            var tier = reader.read(relevant);
-            progress.put(id, tier);
-            if (tier == CoverTier.DYNAMIC) progressReaders.remove(id);
+            long listeningMs = reader.read(relevant);
+            progress.put(id, listeningMs);
+            if (edition.coverTier(listeningMs) == CoverTier.DYNAMIC) progressReaders.remove(id);
         } catch (IOException | RuntimeException failure) {
             progressReaders.remove(id);
             if (!Thread.currentThread().isInterrupted()) {

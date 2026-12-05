@@ -47,8 +47,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layoutBounds
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onVisibilityChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -85,7 +83,7 @@ internal data class ReportCover(
     val title: String,
     val cover: CoverFace,
     val pages: List<ReportPage> = emptyList(),
-    val lockMessage: String? = null,
+    val unlock: ReportUnlock? = null,
     val dynamic: Boolean = false,
     val pendingAssets: ReportRelease? = null,
     val savedSummary: ReportPage? = null
@@ -219,14 +217,8 @@ private fun OpenReport(card: ReportCover, origin: () -> Rect, service: ReportSer
 private fun lockedCard(edition: ReportService.LockedEdition, design: ReportEditionDesign?): ReportCover {
     val start = edition.start()
     val period = if (edition.yearly()) "${start.year}年" else "${start.year}年${start.monthValue}月"
-    val release = if (edition.settled()) "等待正式发行" else "本期收听中"
-    val static = if (edition.attained() == CoverTier.NONE) "未达标" else "已达标"
-    val dynamic = if (edition.attained() == CoverTier.DYNAMIC) "已达标" else "未达标"
-    val message = "静态封面 ${edition.staticHours()} 小时 · $static\n" +
-        "动态封面 ${edition.dynamicHours()} 小时 · $dynamic\n$release"
     return ReportCover(edition.id(), period, design?.cover ?: titleCover(period),
-        dynamic = edition.attained() == CoverTier.DYNAMIC,
-        lockMessage = message, pendingAssets = edition.cover().takeIf { design == null })
+        unlock = edition.unlock(), pendingAssets = edition.cover().takeIf { design == null })
 }
 
 private fun reportCard(report: ListeningReport, release: ReportRelease?, design: ReportEditionDesign?): ReportCover {
@@ -388,7 +380,7 @@ private fun ShelfCard(
     }
     val turn = remember { Animatable(0f) }
     var warning by remember { mutableIntStateOf(0) }
-    val lockMessage = report.lockMessage
+    val unlock = report.unlock
     LaunchedEffect(warning) {
         if (warning == 0) return@LaunchedEffect
         turn.animateTo(0f, animationSpec = keyframes {
@@ -404,38 +396,23 @@ private fun ShelfCard(
             .then(observed)
             .onGloballyPositioned { bounds = it.boundsInWindow(clipBounds = false) }
             .alpha(if (opened) 0f else 1f)
-            .graphicsLayer { rotationZ = if (lockMessage == null) 0f else turn.value }
+            .graphicsLayer { rotationZ = if (unlock == null) 0f else turn.value }
             .clip(shape).background(SaltTheme.colors.popup)
             .border(1.dp, SaltTheme.colors.stroke, shape)
             .semantics {
                 contentDescription = report.title
-                if (lockMessage != null) stateDescription = lockMessage
+                if (unlock != null) {
+                    stateDescription = unlock.description
+                    unlock.nextLevel?.let { progressBarRangeInfo = ProgressBarRangeInfo(it.fraction, 0f..1f) }
+                }
             }
             .clickable(role = Role.Button, enabled = !opened) {
-                if (lockMessage != null) warning++
+                if (unlock != null) warning++
                 else if (!bounds.isEmpty) onOpen(report) { bounds }
             }
     ) {
-        report.cover(this, report.dynamic && playCoverMotion && inViewport && !opened)
-        if (lockMessage != null) {
-            BoxWithConstraints(
-                Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.58f)).clearAndSetSemantics {},
-                contentAlignment = Alignment.Center
-            ) {
-                val scaledSp = with(LocalDensity.current) { (maxWidth * 0.064f).toSp().value }
-                val fontSize = scaledSp.coerceIn(9f, 16f).sp
-                Text(
-                    lockMessage,
-                    Modifier.padding(horizontal = 6.dp),
-                    color = Color.White,
-                    style = SaltTheme.textStyles.main,
-                    fontSize = fontSize,
-                    lineHeight = fontSize * 1.4f,
-                    textAlign = TextAlign.Center,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
+        report.cover(this, unlock == null && report.dynamic && playCoverMotion && inViewport && !opened)
+        if (unlock != null) ReportUnlockOverlay(unlock)
     }
 }
 

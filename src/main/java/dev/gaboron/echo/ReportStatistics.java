@@ -104,6 +104,10 @@ final class ReportStatistics {
         return edition.coverTier(listening);
     }
 
+    long listeningMs() {
+        return listening;
+    }
+
     ListeningReport finish(Instant generatedAt, int damage) {
         if (!hasPlayback && playerActivity == 0 && playsStarted == 0) return null;
         return new ListeningReport(edition.id(), edition.start(), edition.end(), zone, generatedAt,

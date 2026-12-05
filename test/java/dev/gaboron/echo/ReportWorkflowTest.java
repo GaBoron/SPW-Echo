@@ -159,6 +159,7 @@ public class ReportWorkflowTest {
             assertTrue(reports.due(clock.millis()));
             reports.prepare(store, clock.millis());
             await(() -> reports.collection().locked().getFirst().attained() == CoverTier.STATIC);
+            assertEquals(hour, reports.collection().locked().getFirst().listeningMs());
             assertTrue(reports.collection().locked().getFirst().needsProgress());
             assertEquals(CoverTier.NONE, reports.collection().locked().getLast().attained());
             assertTrue(reports.collection().reports().isEmpty());
@@ -168,6 +169,7 @@ public class ReportWorkflowTest {
             reports.prepare(store, settled);
             await(() -> lockedIds(reports).equals(List.of("2027-01", "2027", "2026-12")));
             assertEquals(CoverTier.STATIC, reports.collection().locked().getLast().attained());
+            assertEquals(hour, reports.collection().locked().getLast().listeningMs());
             assertFalse(reports.collection().locked().getLast().needsProgress());
             assertTrue(Files.isRegularFile(store.root.resolve("reports/2026.missed")));
             assertTrue(reports.collection().unread().isEmpty());
@@ -182,6 +184,7 @@ public class ReportWorkflowTest {
             restarted.start(ZONE, () -> editions);
             await(() -> restarted.due(later.millis()));
             assertEquals(CoverTier.STATIC, restarted.collection().locked().getLast().attained());
+            assertEquals(hour, restarted.collection().locked().getLast().listeningMs());
             assertTrue(restarted.collection().reports().isEmpty());
             restarted.prepare(store, later.millis());
             await(() -> restarted.collection().unread().equals(Set.of("2026-12")));
@@ -212,8 +215,16 @@ public class ReportWorkflowTest {
             service.prepare(store, clock.millis());
             await(() -> service.collection().locked().stream()
                     .allMatch(edition -> edition.attained() == CoverTier.STATIC));
+            long second = Duration.ofHours(14).toMillis();
+            store.append(List.of(listening(2, -second - 2_000, -first - 2_000)));
+            service.refreshProgress();
+            await(() -> service.due(clock.millis()));
+            service.prepare(store, clock.millis());
+            await(() -> service.collection().locked().stream().allMatch(edition -> edition.listeningMs() == second));
+            assertTrue(service.collection().locked().stream().allMatch(edition -> edition.attained() == CoverTier.STATIC));
+
             store.append(List.of(listening(1, -first - 2_000, -2_000),
-                    listening(2, -hours - 2_000, -first - 2_000)));
+                    listening(3, -hours - 2_000, -second - 2_000)));
             service.refreshProgress();
             await(() -> service.due(clock.millis()));
             service.prepare(store, clock.millis());
