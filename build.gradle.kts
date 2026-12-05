@@ -56,6 +56,17 @@ tasks.named<Zip>("plugin") {
     }
 }
 
+val standardPlugin = tasks.named<Zip>("plugin")
+tasks.register<Zip>("pluginUnlocked") {
+    group = "build"
+    description = "Build Echo with all report editions available for preview"
+    dependsOn(standardPlugin)
+    destinationDirectory.set(standardPlugin.flatMap { it.destinationDirectory })
+    archiveFileName.set("spw-echo-${project.version}-unlocked.spmod")
+    from(standardPlugin.flatMap { it.archiveFile }.map { zipTree(it.asFile) })
+    from("src/unlockedPreview/resources") { into("classes") }
+}
+
 tasks.register<Jar>("cliJar") {
     group = "build"
     description = "Build the standalone Echo history CLI"

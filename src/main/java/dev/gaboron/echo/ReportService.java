@@ -29,6 +29,7 @@ public final class ReportService {
     private static final String REPORT_SUFFIX = ".report";
     private static final String MISSED_SUFFIX = ".missed";
     private static final String READY_SUFFIX = ".ready";
+    private static final boolean UNLOCKED_PREVIEW = ReportService.class.getResource("unlocked-preview.txt") != null;
 
     public record LockedEdition(String id, LocalDate start, int staticHours, int dynamicHours, boolean yearly,
                                 CoverTier attained, long listeningMs, boolean settled, ReportRelease cover) {
@@ -38,9 +39,13 @@ public final class ReportService {
     }
 
     public record Collection(List<ListeningReport> reports, Set<String> unread, List<LockedEdition> locked,
-                             Map<String, ReportRelease> releases) {
-        static final Collection EMPTY = new Collection(List.of(), Set.of(), List.of(), Map.of());
+                             Map<String, ReportRelease> releases, List<PreviewEdition> previews) {
+        static final Collection EMPTY = new Collection(List.of(), Set.of(), List.of(), Map.of(), List.of());
     }
+
+    public record PreviewEdition(String id, LocalDate start, boolean yearly, ReportRelease release) {}
+
+    public record PreviewBody(ListeningReport statistics, ReportAssets assets, List<ReportPage> pages) {}
 
     public record ResourceUpdate(Map<ReportRelease, ReportAssets> assets, boolean complete) {}
 
@@ -93,14 +98,53 @@ public final class ReportService {
         return collection;
     }
 
+    public boolean unlockedPreview() {
+        return UNLOCKED_PREVIEW;
+    }
+
     public CompletableFuture<ReportAssets> requestAssets(ReportRelease release) {
         var request = resources.requestCurrent(release, false);
-        if (!release.coverOnly()) {
+        if (!UNLOCKED_PREVIEW && !release.coverOnly()) {
             request.thenAccept(assets -> {
                 if (assets.hasBody()) submit(() -> pinLegacy(release));
             });
         }
         return request;
+    }
+
+    public CompletableFuture<PreviewBody> requestPreview(PreviewEdition edition) {
+        var release = edition.release();
+        if (!UNLOCKED_PREVIEW || release == null || release.coverOnly() || !collection.previews().contains(edition)) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("No Echo report body to preview"));
+        }
+        return catalogZone.thenCompose(zone -> resources.requestCurrent(release, false).thenComposeAsync(assets -> {
+            try {
+                var program = assets.hasProgram() ? module(release).provider().get() : null;
+                return CompletableFuture.supplyAsync(() -> previewBody(edition, zone, assets, program), pageWorker);
+            } catch (IOException | RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
+                return CompletableFuture.failedFuture(failure);
+            }
+        }, worker));
+    }
+
+    private PreviewBody previewBody(PreviewEdition edition, ZoneId zone, ReportAssets assets, ReportProgram program) {
+        try {
+            var store = new WeekStore(root, zone);
+            var files = store.committedFiles();
+            var period = ReportEdition.create(edition.id(), "", edition.release());
+            var history = scan(period, store, editionFiles(period, store, files));
+            var now = clock.instant();
+            var statistics = history.stats().finish(now, history.damage());
+            if (statistics == null) {
+                statistics = new ListeningReport(period.id(), period.start(), period.end(), zone, now,
+                        0, 0, 0, 0, 0, history.damage(), CoverTier.NONE, edition.release());
+            }
+            if (program == null) return new PreviewBody(statistics, assets, List.of());
+            var result = program.calculate(ReportHistory.capture(files).input(statistics, root));
+            return new PreviewBody(statistics, assets, pages(program, statistics.withResult(result), ReportArtwork.NONE));
+        } catch (IOException failure) {
+            throw new CompletionException(failure);
+        }
     }
 
     public CompletableFuture<List<ReportPage>> requestPages(String id) {
@@ -118,7 +162,7 @@ public final class ReportService {
             }
         }, worker).thenApplyAsync(program -> {
             try {
-                return pages(program, report, pictures.forEdition(id));
+                return pages(program, report, UNLOCKED_PREVIEW ? ReportArtwork.NONE : pictures.forEdition(id));
             } catch (RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
                 LOG.log(System.Logger.Level.WARNING, "Could not render Echo report pages for " + id, failure);
                 throw new CompletionException(failure);
@@ -169,7 +213,8 @@ public final class ReportService {
             var releases = shelfResources(clock.millis());
             progress.accept(15);
             return downloadShelfResources(releases, progress).thenApplyAsync(assets -> {
-                boolean complete = finishResourceUpdate(zone, assets) && assets.size() == releases.size();
+                boolean complete = (UNLOCKED_PREVIEW || finishResourceUpdate(zone, assets))
+                        && assets.size() == releases.size();
                 return new ResourceUpdate(Map.copyOf(assets), complete);
             }, worker);
         }, worker));
@@ -177,6 +222,12 @@ public final class ReportService {
 
     private Set<ReportRelease> shelfResources(long time) {
         var releases = new LinkedHashSet<ReportRelease>();
+        if (UNLOCKED_PREVIEW) {
+            for (var edition : collection.previews()) {
+                if (edition.release() != null) releases.add(edition.release());
+            }
+            return releases;
+        }
         for (var report : collection.reports()) {
             var release = latestRelease(report, time);
             if (release != null) releases.add(release);
@@ -301,7 +352,7 @@ public final class ReportService {
     }
 
     boolean due(long time) {
-        return !preparing && (time >= nextCheck || progressRequested.get());
+        return !UNLOCKED_PREVIEW && !preparing && (time >= nextCheck || progressRequested.get());
     }
 
     // Called by the history writer directly after flushing the last observations.
@@ -335,7 +386,7 @@ public final class ReportService {
     }
 
     public void acknowledge(Set<String> shown) {
-        if (shown.isEmpty()) return;
+        if (UNLOCKED_PREVIEW || shown.isEmpty()) return;
         var ids = Set.copyOf(shown);
         submit(() -> {
             for (String id : ids) {
@@ -609,7 +660,13 @@ public final class ReportService {
         for (var edition : editions.values()) {
             if (edition.resources() != null) releases.put(edition.id(), edition.resources());
         }
-        collection = new Collection(sorted, Set.copyOf(unread), locked, Map.copyOf(releases));
+        List<PreviewEdition> previews = UNLOCKED_PREVIEW ? editions.values().stream()
+                .filter(edition -> !published.containsKey(edition.id()))
+                .sorted(Comparator.comparing(ReportEdition::start).reversed())
+                .map(edition -> new PreviewEdition(edition.id(), edition.start(), edition.yearly(),
+                        edition.resources() != null ? edition.resources() : edition.cover()))
+                .toList() : List.of();
+        collection = new Collection(sorted, Set.copyOf(unread), locked, Map.copyOf(releases), previews);
     }
 
     private void loadCollection() {

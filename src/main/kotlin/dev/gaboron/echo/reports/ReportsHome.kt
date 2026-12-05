@@ -86,7 +86,8 @@ internal data class ReportCover(
     val unlock: ReportUnlock? = null,
     val dynamic: Boolean = false,
     val pendingAssets: ReportRelease? = null,
-    val savedSummary: ReportPage? = null
+    val savedSummary: ReportPage? = null,
+    val preview: ReportService.PreviewEdition? = null
 )
 
 internal const val REPORT_CARD_RATIO = 9f / 16f
@@ -121,7 +122,8 @@ internal fun ReportsHome(
     LaunchedEffect(visible, unread, service) {
         if (visible) service.acknowledge(unread)
     }
-    val trackingProgress = visible && collection.locked().any { it.needsProgress() }
+    val previewMode = service.unlockedPreview()
+    val trackingProgress = visible && !previewMode && collection.locked().any { it.needsProgress() }
     LaunchedEffect(trackingProgress, service) {
         while (trackingProgress && isActive) {
             service.refreshProgress()
@@ -173,20 +175,27 @@ internal fun ReportsHome(
             artwork != null
         }
     }
-    val (yearlyCovers, monthlyCovers) = remember(collection, loadedDesigns) {
+    val (yearlyCovers, monthlyCovers) = remember(collection, loadedDesigns, previewMode) {
         val (yearly, monthly) = collection.reports().partition { it.yearly() }
-        val (lockedYears, lockedMonths) = collection.locked().partition { it.yearly() }
         fun collected(report: ListeningReport): ReportCover {
             val release = report.release() ?: collection.releases()[report.id()]
-            return reportCard(report, release, loadedDesigns[release])
+            return reportCard(report, release, loadedDesigns[release], previewMode)
         }
-        (lockedYears.map { lockedCard(it, loadedDesigns[it.cover()]) } + yearly.map(::collected)) to
-            (lockedMonths.map { lockedCard(it, loadedDesigns[it.cover()]) } + monthly.map(::collected))
+        if (previewMode) {
+            val (previewYears, previewMonths) = collection.previews().partition { it.yearly() }
+            fun preview(edition: ReportService.PreviewEdition) = previewCard(edition, loadedDesigns[edition.release()])
+            (previewYears.map(::preview) + yearly.map(::collected)) to (previewMonths.map(::preview) + monthly.map(::collected))
+        } else {
+            val (lockedYears, lockedMonths) = collection.locked().partition { it.yearly() }
+            (lockedYears.map { lockedCard(it, loadedDesigns[it.cover()]) } + yearly.map(::collected)) to
+                (lockedMonths.map { lockedCard(it, loadedDesigns[it.cover()]) } + monthly.map(::collected))
+        }
     }
     ReportsOverview(
         status, monthlyCovers, yearlyCovers, Modifier.padding(padding),
         updatePercent = updatePercent,
         updateFailed = updateFailed,
+        previewMode = previewMode,
         openedId = opened?.card?.id,
         playCoverMotion = visible && opened == null,
         loadDesign = loadDesign,
@@ -203,8 +212,19 @@ private class OpenedReport(val card: ReportCover, val origin: () -> Rect)
 
 @Composable
 private fun OpenReport(card: ReportCover, origin: () -> Rect, service: ReportService, onClosed: () -> Unit) {
-    val body by produceState(card.pages, card.id, service) {
-        if (card.savedSummary != null) {
+    val body by produceState(card.pages, card.id, card.preview, service) {
+        if (card.preview != null) {
+            val preview = service.requestPreview(card.preview).handle { body, _ -> body }.await()
+            value = if (preview == null) {
+                listOf({ ReportBodyUnavailable() })
+            } else {
+                val summary: ReportPage = { ReportSummary(preview.statistics()) }
+                preview.pages().map(::programPage).ifEmpty {
+                    ReportEditionDesign(preview.assets()) { null }.pages(preview.statistics())
+                        .ifEmpty { listOf(summary) }
+                }
+            }
+        } else if (card.savedSummary != null) {
             val pages = suspendCancellableCoroutine { continuation ->
                 service.requestPages(card.id).whenComplete { pages, _ -> continuation.resume(pages) }
             }
@@ -221,7 +241,20 @@ private fun lockedCard(edition: ReportService.LockedEdition, design: ReportEditi
         unlock = edition.unlock(), pendingAssets = edition.cover().takeIf { design == null })
 }
 
-private fun reportCard(report: ListeningReport, release: ReportRelease?, design: ReportEditionDesign?): ReportCover {
+private fun previewCard(edition: ReportService.PreviewEdition, design: ReportEditionDesign?): ReportCover {
+    val start = edition.start()
+    val title = if (edition.yearly()) "${start.year}年" else "${start.year}年${start.monthValue}月"
+    val release = edition.release()
+    val preview = edition.takeIf { release != null && !release.coverOnly() }
+    val pages: List<ReportPage> = if (preview != null) emptyList() else listOf({
+        Text("本期暂无正文", Modifier.align(Alignment.Center), style = SaltTheme.textStyles.main)
+    })
+    return ReportCover(edition.id(), title, design?.cover ?: titleCover(title), pages,
+        dynamic = true, pendingAssets = release.takeIf { design == null }, preview = preview)
+}
+
+private fun reportCard(report: ListeningReport, release: ReportRelease?, design: ReportEditionDesign?,
+                       previewMode: Boolean): ReportCover {
     val title = reportTitle(report)
     val compiled = report.programResult() != null
     val summary: ReportPage = { ReportSummary(report) }
@@ -230,7 +263,7 @@ private fun reportCard(report: ListeningReport, release: ReportRelease?, design:
         else -> design?.pages(report).orEmpty().ifEmpty { listOf(summary) }
     }
     return ReportCover(report.id(), title, design?.cover ?: titleCover(title), pages,
-        dynamic = report.coverTier() == CoverTier.DYNAMIC,
+        dynamic = previewMode || report.coverTier() == CoverTier.DYNAMIC,
         pendingAssets = release.takeIf { design == null },
         savedSummary = summary.takeIf { compiled })
 }
@@ -269,6 +302,7 @@ internal fun ReportsOverview(
     modifier: Modifier = Modifier,
     updatePercent: Int?,
     updateFailed: Boolean,
+    previewMode: Boolean,
     openedId: String?,
     playCoverMotion: Boolean,
     loadDesign: suspend (ReportRelease) -> Boolean,
@@ -289,7 +323,7 @@ internal fun ReportsOverview(
                 ReportSection("年度报告", yearly, openedId, viewport, playCoverMotion, loadDesign, onOpen)
             }
         }
-        CaptureFooter(status, updatePercent, updateFailed)
+        CaptureFooter(status, updatePercent, updateFailed, previewMode)
     }
 }
 
@@ -417,7 +451,7 @@ private fun ShelfCard(
 }
 
 @Composable
-private fun CaptureFooter(status: CaptureStatus, updatePercent: Int?, updateFailed: Boolean) {
+private fun CaptureFooter(status: CaptureStatus, updatePercent: Int?, updateFailed: Boolean, previewMode: Boolean) {
     val label = when (status) {
         CaptureStatus.STARTING -> "正在启动统计"
         CaptureStatus.RECORDING -> "正常统计中"
@@ -430,7 +464,7 @@ private fun CaptureFooter(status: CaptureStatus, updatePercent: Int?, updateFail
         horizontalAlignment = Alignment.End
     ) {
         Text(
-            label,
+            if (previewMode) "全解锁预览 · $label" else label,
             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = if (status == CaptureStatus.FAILED) SaltTheme.colors.error else SaltTheme.colors.subText,
             style = SaltTheme.textStyles.sub
