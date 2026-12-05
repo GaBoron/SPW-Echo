@@ -75,6 +75,7 @@ dependencies.add(cover.compileOnlyConfigurationName, sourceSets.main.get().outpu
 sourceSets.test { java.setSrcDirs(listOf("test/$period/java")) }
 dependencies {
     testImplementation(cover.output)
+    testImplementation(project(":program"))
     testImplementation("junit:junit:4.13.2")
 }
 
