@@ -17,21 +17,24 @@ motion.frameMillis=300
 
 ## 本地预览
 
-使用 JDK 25，在 `reports` 工作目录执行以下 PowerShell 命令。第一次运行时，在旁边检出包含报告 SDK 的插件源码。已另有插件工作目录时，可用 `-PechoPluginDir` 指定其路径，并调用该目录的 Gradle Wrapper。
+使用 JDK 25。首次设置时，在插件 `main` 工作目录旁创建 `reports` 工作树，再进入报告目录运行预览。
 
 ```powershell
-git worktree add --detach '../SPW Echo Plugin for Reports' main
-& '../SPW Echo Plugin for Reports/gradlew.bat' -p . run
+git worktree add '../SPW Echo Reports' reports
+Set-Location '../SPW Echo Reports'
+& '../SPW Echo/gradlew.bat' -p . run
 ```
 
-默认使用 `2026-12` 和模拟记录。打开窗口后可切换静态封面、动态封面和 Compose 正文。正文支持翻页和重新统计。动态封面在窗口有焦点时播放。macOS 和 Linux 在同一目录运行 `../SPW\ Echo\ Plugin\ for\ Reports/gradlew -p . run`。
+默认从相邻的 `SPW Echo` 目录读取插件源码。插件目录使用其他位置或名称时，调用该目录里的 Gradle Wrapper 并用 `-PechoPluginDir` 指定源码路径。macOS 和 Linux 在报告目录运行 `'../SPW Echo/gradlew' -p . run`。
+
+默认使用 `2026-12` 和模拟记录。打开窗口后可切换静态封面、动态封面和 Compose 正文。正文支持翻页和重新统计。动态封面在窗口有焦点时播放。
 
 ```powershell
 # 以 Echo 本地记录目录预览年报
-& '../SPW Echo Plugin for Reports/gradlew.bat' -p . run -PpreviewPeriod=2026 "-PpreviewEcho=$env:LOCALAPPDATA/SPW Echo"
+& '../SPW Echo/gradlew.bat' -p . run -PpreviewPeriod=2026 "-PpreviewEcho=$env:LOCALAPPDATA/SPW Echo"
 
 # 从单个周文件计算月报并预览已有的程序 JAR
-& '../SPW Echo Plugin for Reports/gradlew.bat' -p . run -PpreviewPeriod=2026-12 `
+& '../SPW Echo/gradlew.bat' -p . run -PpreviewPeriod=2026-12 `
     '-PpreviewEcho=D:/Echo/2026-11-30.echo' '-PpreviewProgram=D:/Report/program.jar'
 ```
 

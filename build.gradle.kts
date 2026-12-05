@@ -12,7 +12,7 @@ kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_25) }
 tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8" }
 
 // Compile the host-independent readers and Compose faces directly from the plugin checkout.
-val plugin = file(providers.gradleProperty("echoPluginDir").orElse("../SPW Echo Plugin for Reports").get())
+val plugin = file(providers.gradleProperty("echoPluginDir").orElse("../SPW Echo").get())
 require(plugin.resolve("src/main/java/dev/gaboron/echo/ReportHistory.java").isFile) {
     "Point -PechoPluginDir at a plugin checkout with the Echo report SDK and report renderer."
 }
