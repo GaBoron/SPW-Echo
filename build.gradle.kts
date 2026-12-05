@@ -39,6 +39,7 @@ spmod {
     PluginProvider = "GaBoron"
     PluginVersion = project.version.toString()
     PluginDescription = "SPW 本地听歌记录"
+    PluginOpenSourceUrl = "https://github.com/GaBoron/SPW-Echo"
     PluginHasConfig = true
     PluginPermissions = listOf(
         com.xuncorp.spw.workshop.gradle.PluginPermission.LIBRARY_READ,
