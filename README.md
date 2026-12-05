@@ -1,6 +1,17 @@
-# Echo for SPW
+<p align="center">
+  <img src="src/main/resources/dev/gaboron/echo/sidebar/echo-sidebar.svg" alt="Echo" width="112" height="112">
+</p>
 
-> 让每一段聆听，都成为值得收藏的回忆。
+<h1 align="center">Echo for SPW</h1>
+
+<p align="center">让每一段聆听，都成为值得收藏的回忆。</p>
+
+<p align="center">
+  <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3851222628"><img src="https://img.shields.io/badge/Steam-Workshop-171a21?logo=steam&amp;logoColor=white" alt="Steam Workshop"></a>
+  <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3851222628"><img src="https://img.shields.io/steam/subscriptions/3851222628?label=订阅&amp;color=168a73" alt="Steam 创意工坊订阅数"></a>
+  <img src="https://img.shields.io/badge/SPW-1.20.0-168a73" alt="SPW 1.20.0">
+  <a href="https://github.com/GaBoron/SPW-Echo/stargazers"><img src="https://img.shields.io/github/stars/GaBoron/SPW-Echo?style=flat&amp;logo=github" alt="GitHub stars"></a>
+</p>
 
 Echo 是为 Salt Player for Windows（SPW）打造的本地听歌记录与音乐卡片收藏插件。每个月、每一年，将你的聆听足迹凝结成一张专属收藏卡片。
 
