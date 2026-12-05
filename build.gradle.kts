@@ -18,7 +18,7 @@ require(plugin.resolve("src/main/java/dev/gaboron/echo/ReportHistory.java").isFi
 }
 val hostJava = listOf(
     "CoverTier", "EchoEvent", "HostObservation", "ListeningReport", "PlaybackRecorder", "ReportAssets",
-    "ReportEdition", "ReportHistory", "ReportModule", "ReportRelease", "ReportResources", "Track", "WeekStore"
+    "ReportDownloads", "ReportEdition", "ReportHistory", "ReportModule", "ReportRelease", "ReportResources", "Track", "WeekStore"
 ).map { "dev/gaboron/echo/$it.java" }
 sourceSets.main {
     java.srcDir(plugin.resolve("src/main/java"))

@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.gaboron.echo.reportapi.LocalReportPageEntrance
 import dev.gaboron.echo.reportapi.ReportArtwork
 import dev.gaboron.echo.reportapi.ReportPage
 import java.text.NumberFormat
@@ -129,15 +130,19 @@ private fun rememberPicture(picture: ReportArtwork.Picture?): ImageBitmap? = rem
 
 @Composable
 private fun Folio(duration: Int = 1050, content: @Composable Folio.() -> Unit) {
-    val time = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { time.animateTo(duration.toFloat(), tween(duration, easing = LinearEasing)) }
+    val playEntrance = LocalReportPageEntrance.current
+    val settled = duration.toFloat()
+    val time = remember { Animatable(if (playEntrance) 0f else settled) }
+    if (playEntrance) LaunchedEffect(time, duration) {
+        time.animateTo(settled, tween(duration, easing = LinearEasing))
+    }
     BoxWithConstraints(Modifier.fillMaxSize().background(Paper)) {
         val paper = WinterArtwork.paper
         Canvas(Modifier.fillMaxSize()) {
             drawImage(paper, IntOffset.Zero, IntSize(paper.width, paper.height),
                 dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), alpha = .88f)
         }
-        Folio(maxWidth.value / 540f) { time.value }.content()
+        Folio(maxWidth.value / 540f) { if (playEntrance) time.value else settled }.content()
     }
 }
 

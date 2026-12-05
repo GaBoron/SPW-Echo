@@ -3,6 +3,7 @@ package dev.gaboron.echo.january;
 import dev.gaboron.echo.reportapi.ReportDamage;
 import dev.gaboron.echo.reportapi.ReportEvent;
 import dev.gaboron.echo.reportapi.ReportInput;
+import dev.gaboron.echo.reportapi.ReportArtwork;
 import org.junit.Test;
 
 import java.time.LocalDate;
@@ -52,6 +53,33 @@ public class WinterReportTest {
         assertEquals(31, data.getDays().size());
         assertEquals(24, data.getHours().size());
         assertEquals(8, report.pages(result).size());
+    }
+
+    @Test public void separatesCollaboratorsInRankingsAndPortraitLookups() {
+        var result = new WinterReport().calculate(input(List.of(
+                event(1, "track.snapshot", "2027-01-01T10:00", null, "duet", null,
+                        Map.of("title", "Duet", "artistsRaw", "First/Second/First")),
+                event(2, "track.snapshot", "2027-01-01T10:00", null, "solo", null,
+                        Map.of("title", "Solo", "artistsRaw", "Second")),
+                event(3, "track.snapshot", "2027-01-01T10:00", null, "band", null,
+                        Map.of("title", "Song", "artistsRaw", "Earth, Wind & Fire")),
+                event(4, "track.audio_file", "2027-01-01T10:00", null, "duet", null,
+                        Map.of("musicbrainzArtistIds", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")),
+                event(5, "play.interval", "2027-01-01T11:03", "p1", "duet", "2027-01-01T11:00",
+                        Map.of("elapsedMs", "180000")),
+                event(6, "play.interval", "2027-01-01T11:05", "p2", "solo", "2027-01-01T11:03",
+                        Map.of("elapsedMs", "120000")),
+                event(7, "play.interval", "2027-01-01T11:06", "p3", "band", "2027-01-01T11:05",
+                        Map.of("elapsedMs", "60000"))
+        )));
+        var data = WinterListening.Companion.decode(result);
+        assertEquals(360_000, data.getTotalMillis());
+        assertEquals(3, data.getArtistCount());
+        assertEquals(List.of(new RankedArtist("Second", 300_000), new RankedArtist("First", 180_000),
+                new RankedArtist("Earth, Wind & Fire", 60_000)), data.getArtists());
+        assertEquals(new RankedSong("Duet", "First、Second", 180_000, 1), data.getSongs().getFirst());
+        assertEquals(List.of(new ReportArtwork.Artist("Second", "Duet", ""), new ReportArtwork.Artist("First", "Duet", ""),
+                new ReportArtwork.Artist("Earth, Wind & Fire", "Song", "")), data.getArtistKeys());
     }
 
     private static ReportInput input(List<ReportEvent> events) {
