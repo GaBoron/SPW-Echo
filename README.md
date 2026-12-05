@@ -17,8 +17,6 @@
 
 Echo 是为 Salt Player for Windows（SPW）打造的本地听歌记录与音乐卡片收藏插件。每个月、每一年，将你的聆听足迹凝结成一张专属收藏卡片。
 
-**[在 Steam 创意工坊订阅 Echo](https://steamcommunity.com/sharedfiles/filedetails/?id=3851222628)**
-
 ## 特色
 
 - **限定收藏卡片**：每期拥有独立的视觉主题、封面及报告内容。
