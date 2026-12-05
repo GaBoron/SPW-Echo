@@ -20,6 +20,7 @@ public final class ReportResources {
     private static final System.Logger LOG = System.getLogger(ReportResources.class.getName());
     private static final int MAX_INDEX = 128 * 1024;
     private static final int MAX_BUNDLE = 32 * 1024 * 1024;
+    private static final long INDEX_REFRESH_MINUTES = 15;
     private static final long RETRY_MS = Duration.ofMinutes(2).toMillis();
     private static final String INDEX = "index.tsv";
 
@@ -76,10 +77,13 @@ public final class ReportResources {
                 var index = parseIndex(bytes);
                 write(directory.resolve(INDEX), bytes);
                 update.accept(index);
+                LOG.log(System.Logger.Level.INFO,
+                        "Refreshed Echo report resource index ({0} editions). Next check in {1} minutes.",
+                        index.size(), INDEX_REFRESH_MINUTES);
             } catch (IOException failure) {
                 LOG.log(System.Logger.Level.WARNING, "Could not refresh the Echo report index", failure);
             }
-        }, 0, 15, TimeUnit.MINUTES);
+        }, 0, INDEX_REFRESH_MINUTES, TimeUnit.MINUTES);
     }
 
     public CompletableFuture<ReportAssets> request(ReportRelease release) {
