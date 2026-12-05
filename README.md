@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3851222628"><img src="https://img.shields.io/badge/Steam-Workshop-171a21?logo=steam&amp;logoColor=white" alt="Steam Workshop"></a>
+  <a href="https://github.com/GaBoron/SPW-Echo/releases/latest"><img src="https://img.shields.io/github/v/release/GaBoron/SPW-Echo?color=168a73" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&amp;logoColor=white" alt="Windows">
   <img src="https://img.shields.io/badge/SPW-1.20.0-168a73" alt="SPW 1.20.0">
   <a href="PRIVACY.md"><img src="https://img.shields.io/badge/Privacy-Local%20First-168a73?logo=shield&amp;logoColor=white" alt="Local First"></a>
