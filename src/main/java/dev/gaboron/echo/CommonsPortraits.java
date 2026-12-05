@@ -57,12 +57,13 @@ final class CommonsPortraits {
             if (!same(text(recording, "title"), credit.recording())) continue;
             var artistCredit = child(recording, "artist-credit");
             if (artistCredit == null) continue;
-            var names = children(artistCredit, "name-credit");
-            if (names.size() != 1) continue;
-            var artist = child(names.getFirst(), "artist");
-            if (artist == null || !(same(text(artist, "name"), credit.name()) || same(text(names.getFirst(), "name"), credit.name()))) continue;
-            var id = artist.getAttribute("id");
-            if (id.matches(UUID)) ids.add(id);
+            for (var name : children(artistCredit, "name-credit")) {
+                var artist = child(name, "artist");
+                if (artist == null || !(same(text(artist, "name"), credit.name())
+                        || same(text(name, "name"), credit.name()))) continue;
+                var id = artist.getAttribute("id");
+                if (id.matches(UUID)) ids.add(id);
+            }
         }
         return ids.size() == 1 ? ids.getFirst() : null;
     }

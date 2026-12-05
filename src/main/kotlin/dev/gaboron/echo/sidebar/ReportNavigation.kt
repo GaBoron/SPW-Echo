@@ -16,7 +16,8 @@ internal class ReportNavigation(
     loader: ClassLoader,
     routeType: Class<*>,
     navigatorType: Class<*>,
-    pluginId: String
+    pluginId: String,
+    screenOwner: Class<*>
 ) {
     private val configRoute = loader.loadClass("${routeType.name}\$ModConfigContent")
     private val routeConstructor = configRoute.getConstructor(String::class.java)
@@ -40,7 +41,7 @@ internal class ReportNavigation(
     ).apply { isAccessible = true }
     private var nativeContent: (@Composable (Any) -> Unit)? = null
     private var decoratedContent: (@Composable (Any) -> Unit)? = null
-    private val hostScreen = loader.loadClass("androidx.compose.ui.\u0169").getMethod(
+    private val hostScreen = screenOwner.getMethod(
         "\u037f", Modifier::class.java, Function2::class.java, String::class.java, String::class.java,
         Function2::class.java, Function4::class.java, BasicScreenStyle::class.java, Function4::class.java,
         Composer::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType

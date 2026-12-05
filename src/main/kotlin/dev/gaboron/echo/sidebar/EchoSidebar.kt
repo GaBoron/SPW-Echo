@@ -232,17 +232,18 @@ class EchoSidebar private constructor(
 
 /** SPW 1.20.0 has no public sidebar registration API. Keep its native row and route bindings here. */
 internal class SidebarBindings(loader: ClassLoader, pluginId: String) {
+    private val symbols = SidebarSymbols.resolve(loader)
     private val routeType = loader.loadClass("com.xuncorp.voxzen.ui.navigation.ScreenRoute")
     private val navigatorType = loader.loadClass("com.xuncorp.voxzen.ui.navigation.Navigator")
     private val settings = loader.loadClass("${routeType.name}\$Settings").getField("INSTANCE").get(null)
-    private val routeItem = loader.loadClass("androidx.compose.ui.\u07ea\$\u052a")
+    private val routeItem = symbols.routeItem
     private val getRoute = routeItem.getMethod("\u0528").also { check(it.returnType == routeType) }
-    val reports = ReportNavigation(loader, routeType, navigatorType, pluginId)
+    val reports = ReportNavigation(loader, routeType, navigatorType, pluginId, symbols.screen)
 
-    val rowCaller: Class<*> = loader.loadClass("androidx.compose.ui.\u0765\$\u052f")
-    val routeRow: Method = loader.loadClass("androidx.compose.ui.\u0765")
+    val rowCaller: Class<*> = symbols.rowCaller
+    val routeRow: Method = symbols.rowOwner
         .getMethod("\u037f", routeItem, Composer::class.java, Int::class.javaPrimitiveType)
-    val navigationShell: Class<*> = loader.loadClass("androidx.compose.ui.\u1001")
+    val navigationShell: Class<*> = symbols.navigationShell
     private val navigationOwner = loader.loadClass("com.xuncorp.voxzen.ui.navigation.AppNavigationKt")
     val navigationView: Method = navigationOwner
         .getMethod("AppNavigation", Composer::class.java, Int::class.javaPrimitiveType)
@@ -250,10 +251,10 @@ internal class SidebarBindings(loader: ClassLoader, pluginId: String) {
     @Suppress("UNCHECKED_CAST")
     val navigator = navigationOwner.getMethod("getLocalNavigator").invoke(null) as CompositionLocal<Any>
 
-    private val layout = loader.loadClass("androidx.compose.ui.\u06c9").getMethod(
+    private val layout = symbols.layout.getMethod(
         "\u037f", String::class.java, Boolean::class.javaPrimitiveType, Modifier::class.java,
         Boolean::class.javaPrimitiveType, Modifier::class.java, Color::class.java,
-        loader.loadClass("androidx.compose.ui.\u02ad"), Function3::class.java, Composer::class.java,
+        symbols.metrics, Function3::class.java, Composer::class.java,
         Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
     )
 

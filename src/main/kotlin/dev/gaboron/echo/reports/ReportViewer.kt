@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -64,6 +65,7 @@ import com.moriafly.salt.ui.Icon
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.icons.SaltIcons
 import com.moriafly.salt.ui.icons.ChevronRight
+import dev.gaboron.echo.reportapi.LocalReportPageEntrance
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -378,7 +380,11 @@ private fun ReportFace(
             Box(Modifier.fillMaxSize().graphicsLayer {
                 alpha = opacity.value
                 translationY = 6.dp.toPx() * (1f - opacity.value)
-            }, content = card.pages[page - 1])
+            }) {
+                CompositionLocalProvider(LocalReportPageEntrance provides enterBody) {
+                    card.pages[page - 1](this)
+                }
+            }
         }
     }
 }

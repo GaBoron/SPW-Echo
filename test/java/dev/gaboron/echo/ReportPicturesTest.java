@@ -54,6 +54,11 @@ public class ReportPicturesTest {
         var query = new ReportArtwork.Artist("The Artist", "Song", "");
         assertEquals(first, CommonsPortraits.matchingArtist(records(record("Song", first) + record("Other", other)), query));
         assertNull(CommonsPortraits.matchingArtist(records(record("Song", first) + record("Song", other)), query));
+        var collaboration = record("Song", first).replace("</artist-credit>",
+                "<name-credit><artist id=\"" + other + "\"><name>Collaborator</name></artist></name-credit></artist-credit>");
+        assertEquals(first, CommonsPortraits.matchingArtist(records(collaboration), query));
+        assertEquals(other, CommonsPortraits.matchingArtist(records(collaboration),
+                new ReportArtwork.Artist("Collaborator", "Song", "")));
     }
 
     @Test public void mainlandCatalogRejectsSameNameAmbiguity() {
