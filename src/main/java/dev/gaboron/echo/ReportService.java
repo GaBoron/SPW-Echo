@@ -1,6 +1,8 @@
 package dev.gaboron.echo;
 
+import dev.gaboron.echo.reportapi.ReportCoverMotion;
 import dev.gaboron.echo.reportapi.ReportPage;
+import dev.gaboron.echo.reportapi.ReportProgram;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -50,7 +52,8 @@ public final class ReportService {
     private final Map<String, Saved> settled = new HashMap<>();
     private final Map<String, ReportProgress> progressReaders = new HashMap<>();
     private final Map<String, Long> retry = new HashMap<>();
-    private final Map<ReportRelease, ReportModule> modules = new HashMap<>();
+    private final Map<ReportRelease, ReportModule<ReportProgram>> modules = new HashMap<>();
+    private final Map<ReportRelease, ReportModule<ReportCoverMotion>> coverModules = new HashMap<>();
     private final AtomicBoolean progressRequested = new AtomicBoolean();
     private volatile Collection collection = Collection.EMPTY;
     private volatile long nextCheck = NEVER;
@@ -97,7 +100,24 @@ public final class ReportService {
         }, worker);
     }
 
-    private ReportModule module(ReportRelease release) throws IOException {
+    public CompletableFuture<ReportCoverMotion> requestCoverMotion(ReportRelease release) {
+        return resources.request(release).thenApplyAsync(assets -> {
+            if (!assets.hasCoverProgram()) return null;
+            try {
+                var module = coverModules.get(release);
+                if (module == null) {
+                    module = ReportModule.open(resources.coverJar(release), ReportCoverMotion.class);
+                    coverModules.put(release, module);
+                }
+                return module.provider().get();
+            } catch (IOException | RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
+                LOG.log(System.Logger.Level.WARNING, "Could not prepare Echo report cover for " + release.id(), failure);
+                throw new CompletionException(failure);
+            }
+        }, worker);
+    }
+
+    private ReportModule<ReportProgram> module(ReportRelease release) throws IOException {
         var existing = modules.get(release);
         if (existing != null) return existing;
         var loaded = ReportModule.open(resources.programJar(release));
@@ -207,6 +227,11 @@ public final class ReportService {
         resources.close();
         worker.shutdownNow();
         worker.close();
+        closeModules(modules);
+        closeModules(coverModules);
+    }
+
+    private static void closeModules(Map<ReportRelease, ? extends ReportModule<?>> modules) {
         for (var module : modules.values()) {
             try {
                 module.close();

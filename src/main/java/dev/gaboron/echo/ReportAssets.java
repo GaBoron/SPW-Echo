@@ -10,11 +10,12 @@ import java.util.Properties;
 import java.util.zip.ZipFile;
 
 /** Cover and compatibility metadata from a verified report bundle. */
-public record ReportAssets(Path archive, String title, Motion motion, boolean fallingLeaves, List<Page> pages,
+public record ReportAssets(Path archive, String title, Motion motion, boolean hasCoverProgram, List<Page> pages,
                            boolean hasProgram) {
     private static final int MAX_IMAGE = 16 * 1024 * 1024;
     private static final String COVER = "cover.webp";
     private static final String SHEET = "motion.webp";
+    static final String COVER_PROGRAM = "cover.jar";
     static final String PROGRAM = "program.jar";
     static final int MAX_PROGRAM = 32 * 1024 * 1024;
 
@@ -22,7 +23,7 @@ public record ReportAssets(Path archive, String title, Motion motion, boolean fa
     public record Page(String title, String text, String image) {}
 
     public boolean hasMotion() {
-        return fallingLeaves || motion != null;
+        return hasCoverProgram || motion != null;
     }
 
     boolean hasBody() {
@@ -39,10 +40,12 @@ public record ReportAssets(Path archive, String title, Motion motion, boolean fa
             }
             if (!"1".equals(manifest.getProperty("schema"))) throw new IOException("Unsupported report bundle schema");
             entry(zip, COVER, MAX_IMAGE);
-            String effect = manifest.getProperty("motion.effect");
-            boolean fallingLeaves = "falling-leaves".equals(effect);
-            if (effect != null && (!fallingLeaves || manifest.containsKey("motion.frames"))) {
-                throw new IOException("Invalid report cover motion effect");
+            boolean hasCoverProgram = zip.getEntry(COVER_PROGRAM) != null;
+            if (hasCoverProgram) {
+                entry(zip, COVER_PROGRAM, MAX_PROGRAM);
+                if (manifest.containsKey("motion.frames")) {
+                    throw new IOException("Report cover must use one motion source");
+                }
             }
             Motion motion = null;
             if (manifest.containsKey("motion.frames")) {
@@ -65,7 +68,7 @@ public record ReportAssets(Path archive, String title, Motion motion, boolean fa
                 }
                 pages.add(new Page(manifest.getProperty(prefix + "title", ""), manifest.getProperty(prefix + "text", ""), image));
             }
-            return new ReportAssets(archive, manifest.getProperty("cover.title", ""), motion, fallingLeaves,
+            return new ReportAssets(archive, manifest.getProperty("cover.title", ""), motion, hasCoverProgram,
                     List.copyOf(pages), hasProgram);
         } catch (IllegalArgumentException failure) {
             throw new IOException("Invalid report bundle manifest", failure);

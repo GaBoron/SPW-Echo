@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.IntSize
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import dev.gaboron.echo.ReportAssets
+import dev.gaboron.echo.reportapi.ReportCoverMotion
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -32,7 +33,10 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
 import kotlin.math.roundToInt
 
-internal class ReportCoverImage(private val assets: ReportAssets) {
+internal class ReportCoverImage(
+    private val assets: ReportAssets,
+    private val readMotion: suspend () -> ReportCoverMotion?,
+) {
     private val cover = lazy { loadArtwork { assets.cover() } }
 
     @Composable
@@ -50,11 +54,17 @@ internal class ReportCoverImage(private val assets: ReportAssets) {
         val motion = assets.motion()
         val moving = when {
             !playMotion || !LocalWindowInfo.current.isWindowFocused -> Modifier
-            assets.fallingLeaves() -> FallingLeafMotion()
+            assets.hasCoverProgram() -> ProgrammedMotion()
             motion != null -> MotionSheet(assets, motion)
             else -> Modifier
         }
         Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize().then(moving), contentScale = ContentScale.Crop)
+    }
+
+    @Composable
+    private fun ProgrammedMotion(): Modifier {
+        val motion by produceState<ReportCoverMotion?>(null, this) { value = readMotion() }
+        return motion?.Overlay() ?: Modifier
     }
 }
 

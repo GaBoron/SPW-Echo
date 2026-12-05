@@ -131,7 +131,11 @@ internal fun ReportsHome(
             val artwork = suspendCancellableCoroutine<ReportAssets?> { continuation ->
                 service.requestAssets(release).whenComplete { assets, _ -> continuation.resume(assets) }
             }
-            if (artwork != null) designs[release] = ReportEditionDesign(artwork)
+            if (artwork != null) designs[release] = ReportEditionDesign(artwork) {
+                suspendCancellableCoroutine { continuation ->
+                    service.requestCoverMotion(release).whenComplete { motion, _ -> continuation.resume(motion) }
+                }
+            }
             artwork != null
         }
     }

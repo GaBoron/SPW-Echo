@@ -11,8 +11,12 @@ import java.util.jar.Attributes;
 import java.util.jar.JarFile;
 
 /** Keeps one verified edition's classes and resources available for offline Compose rendering. */
-record ReportModule(URLClassLoader loader, ServiceLoader.Provider<ReportProgram> provider) implements AutoCloseable {
-    static ReportModule open(Path file) throws IOException {
+record ReportModule<T>(URLClassLoader loader, ServiceLoader.Provider<T> provider) implements AutoCloseable {
+    static ReportModule<ReportProgram> open(Path file) throws IOException {
+        return open(file, ReportProgram.class);
+    }
+
+    static <T> ReportModule<T> open(Path file, Class<T> service) throws IOException {
         try (var jar = new JarFile(file.toFile())) {
             var manifest = jar.getManifest();
             if ((manifest != null && manifest.getMainAttributes().containsKey(Attributes.Name.CLASS_PATH))
@@ -20,13 +24,13 @@ record ReportModule(URLClassLoader loader, ServiceLoader.Provider<ReportProgram>
                 throw new IOException("Echo report JAR must be self-contained");
             }
         }
-        var loader = new URLClassLoader(new URL[]{file.toUri().toURL()}, ReportProgram.class.getClassLoader());
+        var loader = new URLClassLoader(new URL[]{file.toUri().toURL()}, service.getClassLoader());
         boolean success = false;
         try {
-            var providers = ServiceLoader.load(ReportProgram.class, loader).stream()
+            var providers = ServiceLoader.load(service, loader).stream()
                     .filter(provider -> provider.type().getClassLoader() == loader).toList();
-            if (providers.size() != 1) throw new IOException("Echo report JAR must register one ReportProgram");
-            var module = new ReportModule(loader, providers.getFirst());
+            if (providers.size() != 1) throw new IOException("Echo report JAR must register one " + service.getSimpleName());
+            var module = new ReportModule<>(loader, providers.getFirst());
             success = true;
             return module;
         } finally {

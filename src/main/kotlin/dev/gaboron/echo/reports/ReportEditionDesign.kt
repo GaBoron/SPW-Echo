@@ -22,6 +22,7 @@ import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import dev.gaboron.echo.ListeningReport
 import dev.gaboron.echo.ReportAssets
+import dev.gaboron.echo.reportapi.ReportCoverMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -29,8 +30,8 @@ internal typealias ReportPage = @Composable BoxScope.() -> Unit
 internal typealias CoverFace = @Composable BoxScope.(playMotion: Boolean) -> Unit
 
 /** Adapts downloaded page data to the existing Compose page slots. */
-internal class ReportEditionDesign(private val assets: ReportAssets) {
-    private val artwork = ReportCoverImage(assets)
+internal class ReportEditionDesign(private val assets: ReportAssets, readMotion: suspend () -> ReportCoverMotion?) {
+    private val artwork = ReportCoverImage(assets, readMotion)
     val cover: CoverFace = { playMotion -> artwork.Draw(playMotion) }
 
     fun pages(report: ListeningReport): List<ReportPage> = assets.pages().map { page ->

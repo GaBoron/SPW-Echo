@@ -30,25 +30,44 @@ public class ReportResourcesTest {
 
     @Test public void coverMetadataSelectsOneOptionalMotionSource() throws IOException {
         var archive = root().resolve("artwork.zip");
-        String leafEffect = "motion.effect=falling-leaves\n";
         String frames = "motion.frames=2\nmotion.columns=2\nmotion.frameMillis=100\n";
 
-        writeArtwork(archive, "", false);
+        writeArtwork(archive, "", false, null);
         assertFalse(ReportAssets.read(archive).hasMotion());
 
-        writeArtwork(archive, leafEffect, false);
-        var leaves = ReportAssets.read(archive);
-        assertTrue(leaves.hasMotion());
-        assertTrue(leaves.fallingLeaves());
-        assertNull(leaves.motion());
+        writeArtwork(archive, "", false, new byte[]{1});
+        var programmed = ReportAssets.read(archive);
+        assertTrue(programmed.hasMotion());
+        assertTrue(programmed.hasCoverProgram());
+        assertNull(programmed.motion());
 
-        writeArtwork(archive, frames, true);
+        writeArtwork(archive, frames, true, null);
         var legacy = ReportAssets.read(archive);
-        assertFalse(legacy.fallingLeaves());
+        assertFalse(legacy.hasCoverProgram());
         assertEquals(new ReportAssets.Motion(2, 2, 100), legacy.motion());
 
-        writeArtwork(archive, leafEffect + frames, true);
+        writeArtwork(archive, frames, true, new byte[]{1});
         assertThrows(IOException.class, () -> ReportAssets.read(archive));
+    }
+
+    @Test public void previewCoverProgramIsExtractedOnlyFromAnIntactVerifiedBundle() throws Exception {
+        var root = root();
+        var source = root.resolve("source.zip");
+        byte[] coverProgram = {1, 2, 3};
+        writeArtwork(source, "", false, coverProgram);
+        byte[] download = Files.readAllBytes(source);
+        var release = new ReportRelease("2026-12", "v1", release("v1", download).sha256(), true);
+        var resources = new ReportResources(root, (name, limit) -> download);
+        try {
+            assertThrows(IOException.class, () -> resources.coverJar(release));
+            var assets = resources.request(release).get(3, TimeUnit.SECONDS);
+            assertFalse(assets.hasBody());
+            assertArrayEquals(coverProgram, Files.readAllBytes(resources.coverJar(release)));
+            writeArtwork(assets.archive(), "", false, new byte[]{4, 5, 6});
+            assertThrows(IOException.class, () -> resources.coverJar(release));
+        } finally {
+            resources.close();
+        }
     }
 
     @Test public void aCollectedBundleIsPinnedAcrossIndexUpdatesAndAvailableOffline() throws Exception {
@@ -374,11 +393,12 @@ public class ReportResourcesTest {
         zip.closeEntry();
     }
 
-    private static void writeArtwork(Path path, String motion, boolean sheet) throws IOException {
+    private static void writeArtwork(Path path, String motion, boolean sheet, byte[] coverProgram) throws IOException {
         try (var zip = new ZipOutputStream(Files.newOutputStream(path))) {
             addEntry(zip, "edition.properties", ("schema=1\n" + motion).getBytes(StandardCharsets.UTF_8));
             addEntry(zip, "cover.webp", new byte[]{1});
             if (sheet) addEntry(zip, "motion.webp", new byte[]{1});
+            if (coverProgram != null) addEntry(zip, "cover.jar", coverProgram);
         }
     }
 

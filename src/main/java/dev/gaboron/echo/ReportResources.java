@@ -100,21 +100,31 @@ public final class ReportResources {
     Path programJar(ReportRelease release) throws IOException {
         var assets = verified(release);
         if (assets == null || !assets.hasProgram()) throw new IOException("No verified Echo report program");
+        return extractJar(release, assets.archive(), ReportAssets.PROGRAM, ".jar");
+    }
+
+    Path coverJar(ReportRelease release) throws IOException {
+        var assets = verified(release);
+        if (assets == null || !assets.hasCoverProgram()) throw new IOException("No verified Echo cover program");
+        return extractJar(release, assets.archive(), ReportAssets.COVER_PROGRAM, ".cover.jar");
+    }
+
+    private Path extractJar(ReportRelease release, Path archive, String entryName, String suffix) throws IOException {
         byte[] bundle;
-        try (var input = Files.newInputStream(assets.archive())) {
+        try (var input = Files.newInputStream(archive)) {
             bundle = readBounded(input, MAX_BUNDLE);
         }
         if (!hash(bundle).equals(release.sha256())) throw new IOException("Echo report bundle checksum mismatch");
         try (var zip = new ZipInputStream(new ByteArrayInputStream(bundle))) {
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
-                if (!entry.isDirectory() && entry.getName().equals(ReportAssets.PROGRAM)) {
-                    var jar = assets.archive().resolveSibling(assets.archive().getFileName() + ".jar");
+                if (!entry.isDirectory() && entry.getName().equals(entryName)) {
+                    var jar = archive.resolveSibling(archive.getFileName() + suffix);
                     write(jar, readBounded(zip, ReportAssets.MAX_PROGRAM));
                     return jar;
                 }
             }
         }
-        throw new IOException("Missing Echo report program");
+        throw new IOException("Missing Echo report resource " + entryName);
     }
 
     private ReportAssets acquireUnchecked(ReportRelease release) {
