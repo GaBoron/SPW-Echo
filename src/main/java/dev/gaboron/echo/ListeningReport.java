@@ -24,6 +24,11 @@ public record ListeningReport(
                 Base64.getEncoder().encodeToString(result));
     }
 
+    ListeningReport withRelease(ReportRelease release) {
+        return new ListeningReport(id, start, end, calendarZone, generatedAt, listeningMs, playerActivityMs,
+                playsStarted, activeDays, tracksHeard, damagedFrames, coverTier, release, programResult);
+    }
+
     byte[] resultBytes() {
         return Base64.getDecoder().decode(programResult);
     }

@@ -88,7 +88,7 @@ public class ReportWorkflowTest {
         var editions = catalog("2026-12\n2026\n2027-01\n");
         var clock = Clock.fixed(NEW_YEAR.plusSeconds(15), ZONE);
         long now = clock.millis();
-        var first = new ReportService(store.root, clock);
+        var first = service(store, clock);
         try {
             first.start(ZONE, () -> editions);
             await(() -> first.due(now));
@@ -104,7 +104,7 @@ public class ReportWorkflowTest {
         } finally {
             first.close();
         }
-        var restarted = new ReportService(store.root, Clock.offset(clock, Duration.ofDays(1)));
+        var restarted = service(store, Clock.offset(clock, Duration.ofDays(1)));
         try {
             restarted.start(ZONE, () -> editions);
             await(() -> restarted.collection().reports().size() == 2);
@@ -120,7 +120,7 @@ public class ReportWorkflowTest {
         var store = store();
         var editions = catalog("2026-11\n");
         var clock = Clock.fixed(NEW_YEAR, ZONE);
-        var reports = new ReportService(store.root, clock);
+        var reports = service(store, clock);
         try {
             reports.start(ZONE, () -> editions);
             await(() -> reports.due(clock.millis()));
@@ -146,7 +146,7 @@ public class ReportWorkflowTest {
         var editions = catalog("2026-12\t2027-01-02T00:00\n2026\n2027-01\n2027\n");
         long hour = Duration.ofHours(1).toMillis();
         var clock = Clock.fixed(NEW_YEAR.minusSeconds(1), ZONE);
-        var reports = new ReportService(store.root, clock);
+        var reports = service(store, clock);
         try {
             reports.start(ZONE, () -> editions);
             await(() -> reports.collection().locked().size() == 2);
@@ -177,7 +177,7 @@ public class ReportWorkflowTest {
 
         store.append(List.of(listening(2, -Duration.ofHours(200).toMillis(), -hour - 1_000)));
         var later = Clock.fixed(NEW_YEAR.plus(Duration.ofDays(1)), ZONE);
-        var restarted = new ReportService(store.root, later);
+        var restarted = service(store, later);
         try {
             restarted.start(ZONE, () -> editions);
             await(() -> restarted.due(later.millis()));
@@ -202,7 +202,7 @@ public class ReportWorkflowTest {
         var editions = catalog("2026-12\n2026\n");
         long hours = Duration.ofHours(180).toMillis();
         var clock = Clock.fixed(NEW_YEAR.minusSeconds(1), ZONE);
-        var service = new ReportService(store.root, clock);
+        var service = service(store, clock);
         try {
             service.start(ZONE, () -> editions);
             await(() -> service.collection().locked().size() == 2);
@@ -244,7 +244,7 @@ public class ReportWorkflowTest {
         try (var output = Files.newOutputStream(legacy)) {
             data.store(output, null);
         }
-        var restarted = new ReportService(store.root, Clock.fixed(NEW_YEAR.plusSeconds(15), ZONE));
+        var restarted = service(store, Clock.fixed(NEW_YEAR.plusSeconds(15), ZONE));
         try {
             restarted.start(ZONE, () -> editions);
             await(() -> restarted.collection().reports().size() == 2);
@@ -259,17 +259,21 @@ public class ReportWorkflowTest {
         return reports.collection().locked().stream().map(ReportService.LockedEdition::id).toList();
     }
 
-    private static List<ReportEdition> catalog(String value) throws IOException {
+    private static List<ReportEdition> catalog(String value) throws Exception {
+        var digest = ReportResourcesTest.release("v1", ReportResourcesTest.bundle("测试期号")).sha256();
         StringBuilder index = new StringBuilder("echo-reports-v1\n");
         for (String line : value.lines().toList()) {
             var fields = line.split("\\t", -1);
-            index.append(fields[0]).append("\tv1\t").append("0".repeat(64));
+            index.append(fields[0]).append("\tv1\t").append(digest);
             if (fields.length == 2) index.append('\t').append(fields[1]);
             index.append('\n');
         }
-        return ReportEdition.read(new StringReader(index.toString())).stream()
-                .map(edition -> ReportEdition.create(edition.id(), edition.release().toString(), null))
-                .toList();
+        return ReportEdition.read(new StringReader(index.toString()));
+    }
+
+    private static ReportService service(WeekStore store, Clock clock) throws IOException {
+        var bundle = ReportResourcesTest.bundle("测试期号");
+        return new ReportService(store.root, clock, new ReportResources(store.root, (name, limit) -> bundle));
     }
 
     private static WeekStore store() throws IOException {

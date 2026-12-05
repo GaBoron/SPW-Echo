@@ -119,16 +119,17 @@ public final class ReportResources {
 
     private ReportAssets acquireUnchecked(ReportRelease release) {
         try {
-            var file = directory.resolve(release.id()).resolve(release.version() + "-" + release.sha256() + ".zip");
+            var folder = release.coverOnly() ? directory.resolve("covers") : directory;
+            var file = folder.resolve(release.id()).resolve(release.version() + "-" + release.sha256() + ".zip");
             var assets = local(file, release);
             if (assets == null) {
                 byte[] bytes = source.read(release.bundleName(), MAX_BUNDLE);
                 if (!hash(bytes).equals(release.sha256())) throw new IOException("Echo report bundle checksum mismatch");
                 Files.createDirectories(file.getParent());
                 var staged = stage(file, bytes);
-                ReportAssets.read(staged);
+                readAssets(staged, release);
                 Files.move(staged, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                assets = ReportAssets.read(file);
+                assets = readAssets(file, release);
             }
             verified.put(release, assets);
             failures.remove(release);
@@ -145,7 +146,15 @@ public final class ReportResources {
         try (var input = Files.newInputStream(file)) {
             if (!hash(readBounded(input, MAX_BUNDLE)).equals(release.sha256())) return null;
         }
-        return ReportAssets.read(file);
+        return readAssets(file, release);
+    }
+
+    private static ReportAssets readAssets(Path file, ReportRelease release) throws IOException {
+        var assets = ReportAssets.read(file);
+        if (release.coverOnly() && (assets.hasProgram() || !assets.pages().isEmpty())) {
+            throw new IOException("Pre-release cover contains report body resources");
+        }
+        return assets;
     }
 
     private static List<ReportEdition> parseIndex(byte[] bytes) throws IOException {

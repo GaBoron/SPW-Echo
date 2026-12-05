@@ -20,6 +20,11 @@ public record ReportAssets(Path archive, String title, Motion motion, List<Page>
     public record Motion(int frames, int columns, int frameMillis) {}
     public record Page(String title, String text, String image) {}
 
+    boolean hasBody() {
+        return hasProgram || pages.stream().anyMatch(page ->
+                !page.title().isBlank() || !page.text().isBlank() || !page.image().isBlank());
+    }
+
     static ReportAssets read(Path archive) throws IOException {
         try (var zip = new ZipFile(archive.toFile())) {
             var manifest = new Properties();

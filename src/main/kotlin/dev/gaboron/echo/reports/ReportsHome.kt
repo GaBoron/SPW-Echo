@@ -142,8 +142,8 @@ internal fun ReportsHome(
             val release = report.release() ?: collection.releases()[report.id()]
             return reportCard(report, release, loadedDesigns[release])
         }
-        (lockedYears.map { lockedCard(it, loadedDesigns[it.release()]) } + yearly.map(::collected)) to
-            (lockedMonths.map { lockedCard(it, loadedDesigns[it.release()]) } + monthly.map(::collected))
+        (lockedYears.map { lockedCard(it, loadedDesigns[it.cover()]) } + yearly.map(::collected)) to
+            (lockedMonths.map { lockedCard(it, loadedDesigns[it.cover()]) } + monthly.map(::collected))
     }
     ReportsOverview(
         status, monthlyCovers, yearlyCovers, Modifier.padding(padding),
@@ -177,17 +177,14 @@ private fun OpenReport(card: ReportCover, origin: () -> Rect, service: ReportSer
 private fun lockedCard(edition: ReportService.LockedEdition, design: ReportEditionDesign?): ReportCover {
     val start = edition.start()
     val period = if (edition.yearly()) "${start.year}年" else "${start.year}年${start.monthValue}月"
-    val release = when {
-        edition.settled() -> "等待发行"
-        edition.yearly() -> "次年解锁"
-        else -> "次月解锁"
-    }
+    val release = if (edition.settled()) "等待正式发行" else "本期收听中"
     val static = if (edition.attained() == CoverTier.NONE) "未达标" else "已达标"
     val dynamic = if (edition.attained() == CoverTier.DYNAMIC) "已达标" else "未达标"
     val message = "静态封面 ${edition.staticHours()} 小时 · $static\n" +
         "动态封面 ${edition.dynamicHours()} 小时 · $dynamic\n$release"
     return ReportCover(edition.id(), period, design?.cover ?: titleCover(period),
-        lockMessage = message, pendingAssets = edition.release().takeIf { design == null })
+        dynamic = edition.attained() == CoverTier.DYNAMIC,
+        lockMessage = message, pendingAssets = edition.cover().takeIf { design == null })
 }
 
 private fun reportCard(report: ListeningReport, release: ReportRelease?, design: ReportEditionDesign?): ReportCover {

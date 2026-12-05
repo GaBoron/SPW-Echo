@@ -4,6 +4,7 @@ import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,6 +13,7 @@ import java.time.*;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -100,24 +102,44 @@ public class ReportResourcesTest {
         store.append(List.of(new EchoEvent(moment, "history", 42, "test.fact", "host", "p", "r", "parent",
                 Map.of("example", "retained"), prior - 12, "batch")));
         var bundle = bundle("示例", program(root));
-        var release = release("v1", bundle);
+        var release = release("v2", bundle);
+        var coverBundle = coverBundle();
+        var cover = new ReportRelease("2026-12", "v1", release("v1", coverBundle).sha256(), true);
         var archive = root.resolve("reports").resolve("2026-12.report");
+        var snapshot = root.resolve("reports").resolve("2026-12.ready");
         var waiting = new ReportService(root, CLOCK, new ReportResources(root, (name, limit) -> {
-            throw new IOException("Offline until next run");
+            if (name.equals("index.tsv")) return index(cover);
+            if (name.equals(cover.bundleName())) return coverBundle;
+            throw new IOException("No official release yet");
         }));
         try {
-            waiting.start(ZONE, () -> List.of(edition(release)));
+            waiting.start(ZONE);
             await(() -> waiting.due(CLOCK.millis()));
             waiting.prepare(store, CLOCK.millis());
-            await(() -> Files.isRegularFile(root.resolve("reports").resolve("2026-12.ready")));
+            await(() -> waiting.collection().locked().stream().anyMatch(ReportService.LockedEdition::settled));
+            assertEquals(cover, waiting.collection().locked().getFirst().cover());
+            assertEquals("预发行封面", waiting.requestAssets(cover).get(3, TimeUnit.SECONDS).title());
+            var saved = new Properties();
+            try (var input = Files.newInputStream(snapshot)) { saved.load(input); }
+            assertTrue(saved.containsKey("history"));
+            assertFalse(saved.containsKey("resourceVersion"));
             assertFalse(Files.exists(archive));
+            assertTrue(waiting.collection().unread().isEmpty());
+            assertFalse(waiting.due(CLOCK.millis()));
         } finally {
             waiting.close();
         }
 
+        // A pending snapshot from the previous plugin may have already pinned the cover bundle.
+        var oldSnapshot = new Properties();
+        try (var input = Files.newInputStream(snapshot)) { oldSnapshot.load(input); }
+        oldSnapshot.setProperty("schema", "4");
+        oldSnapshot.setProperty("resourceVersion", cover.version());
+        oldSnapshot.setProperty("resourceSha256", cover.sha256());
+        try (var output = Files.newOutputStream(snapshot)) { oldSnapshot.store(output, null); }
+
         store.append(List.of(new EchoEvent(moment, "late", 1, "test.fact", "echo", null, null, null,
                 Map.of("example", "late"), null, null)));
-        var newer = release("v2", bundle("新版本"));
         var service = new ReportService(root, CLOCK, new ReportResources(root, (name, limit) -> {
             if (!name.equals(release.bundleName())) throw new IOException("Unexpected resource " + name);
             return bundle;
@@ -125,9 +147,15 @@ public class ReportResourcesTest {
         Path extracted;
         String expected = "2026-12|Asia/Shanghai|history:42|73|28800|host|p|r|parent|batch|" + (prior - 12) + "|retained";
         try {
-            service.start(ZONE, () -> List.of(edition(newer)));
-            await(() -> service.due(CLOCK.millis()));
-            service.prepare(store, CLOCK.millis());
+            long releaseAt = Instant.parse("2027-01-02T01:00:00Z").toEpochMilli();
+            var catalog = new String(index(cover), StandardCharsets.UTF_8)
+                    + release.id() + "\t" + release.version() + "\t" + release.sha256() + "\t2027-01-02T09:00\n";
+            service.start(ZONE, () -> ReportEdition.read(new StringReader(catalog)));
+            await(() -> service.due(releaseAt));
+            assertFalse(service.due(releaseAt - 1));
+            assertFalse(Files.exists(archive));
+            assertEquals(cover, service.collection().locked().getFirst().cover());
+            service.prepare(store, releaseAt);
             await(() -> service.collection().reports().size() == 1);
             var report = service.collection().reports().getFirst();
             assertEquals(release, report.release());
@@ -153,6 +181,55 @@ public class ReportResourcesTest {
             assertTrue(offline.requestPages(report.id()).get(3, TimeUnit.SECONDS).isEmpty());
         } finally {
             offline.close();
+        }
+    }
+
+    @Test public void aCoverOnlyLegacyIndexEntryCannotBeCollected() throws Exception {
+        var root = root();
+        var store = new WeekStore(root, ZONE);
+        store.initialize();
+        appendListening(store);
+        var bundle = coverBundle();
+        var advertisedAsFull = release("v1", bundle);
+        var resources = new ReportResources(root, (name, limit) -> bundle);
+        var service = new ReportService(root, CLOCK, resources);
+        try {
+            resources.request(advertisedAsFull).get(3, TimeUnit.SECONDS);
+            service.start(ZONE, () -> List.of(edition(advertisedAsFull)));
+            await(() -> service.due(CLOCK.millis()));
+            service.prepare(store, CLOCK.millis());
+            await(() -> service.collection().locked().stream().anyMatch(ReportService.LockedEdition::settled));
+            assertTrue(service.collection().reports().isEmpty());
+            assertTrue(service.collection().unread().isEmpty());
+            assertFalse(Files.exists(root.resolve("reports/2026-12.report")));
+            var saved = new Properties();
+            try (var input = Files.newInputStream(root.resolve("reports/2026-12.ready"))) { saved.load(input); }
+            assertFalse(saved.containsKey("resourceVersion"));
+        } finally {
+            service.close();
+        }
+    }
+
+    @Test public void anAnnouncedPeriodSettlesBeforeEitherBundleExists() throws Exception {
+        var root = root();
+        var store = new WeekStore(root, ZONE);
+        store.initialize();
+        appendListening(store);
+        var service = new ReportService(root, CLOCK, new ReportResources(root, (name, limit) -> {
+            throw new IOException("No bundles have been announced");
+        }));
+        try {
+            service.start(ZONE, () -> ReportEdition.read(new StringReader("echo-reports-v1\n#period\t2026-12\n")));
+            await(() -> service.due(CLOCK.millis()));
+            service.prepare(store, CLOCK.millis());
+            await(() -> service.collection().locked().stream().anyMatch(ReportService.LockedEdition::settled));
+            var locked = service.collection().locked().getFirst();
+            assertNull(locked.cover());
+            assertEquals(CoverTier.DYNAMIC, locked.attained());
+            assertTrue(service.collection().reports().isEmpty());
+            assertFalse(service.due(CLOCK.millis()));
+        } finally {
+            service.close();
         }
     }
 
@@ -242,8 +319,17 @@ public class ReportResourcesTest {
         assertNull(resources.verified(release));
     }
 
-    private static byte[] bundle(String title) throws IOException {
+    static byte[] bundle(String title) throws IOException {
         return bundle(title, null);
+    }
+
+    private static byte[] coverBundle() throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(bytes)) {
+            addEntry(zip, "edition.properties", "schema=1\ncover.title=预发行封面\n".getBytes(StandardCharsets.UTF_8));
+            addEntry(zip, "cover.webp", new byte[]{1});
+        }
+        return bytes.toByteArray();
     }
 
     private static byte[] bundle(String title, byte[] jar) throws IOException {
@@ -258,17 +344,20 @@ public class ReportResourcesTest {
     }
 
     private static void addEntry(ZipOutputStream zip, String name, byte[] data) throws IOException {
-        zip.putNextEntry(new ZipEntry(name));
+        var entry = new ZipEntry(name);
+        entry.setTime(0);
+        zip.putNextEntry(entry);
         zip.write(data);
         zip.closeEntry();
     }
 
-    private static ReportRelease release(String version, byte[] bundle) throws Exception {
+    static ReportRelease release(String version, byte[] bundle) throws Exception {
         return new ReportRelease("2026-12", version, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bundle)));
     }
 
     private static byte[] index(ReportRelease release) {
-        return ("echo-reports-v1\n" + release.id() + "\t" + release.version() + "\t" + release.sha256() + "\n")
+        return ("echo-reports-v1\n" + (release.coverOnly() ? "#cover\t" : "") + release.id()
+                + "\t" + release.version() + "\t" + release.sha256() + "\n")
                 .getBytes(StandardCharsets.UTF_8);
     }
 

@@ -107,6 +107,6 @@ final class ReportStatistics {
     ListeningReport finish(Instant generatedAt, int damage) {
         if (!hasPlayback && playerActivity == 0 && playsStarted == 0) return null;
         return new ListeningReport(edition.id(), edition.start(), edition.end(), zone, generatedAt,
-                listening, playerActivity, playsStarted, activeDays.size(), tracks.size(), damage, coverTier(), edition.resources());
+                listening, playerActivity, playsStarted, activeDays.size(), tracks.size(), damage, coverTier(), null);
     }
 }
