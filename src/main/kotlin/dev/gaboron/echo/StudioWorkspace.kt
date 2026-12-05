@@ -1,265 +1,173 @@
 package dev.gaboron.echo
 
-import dev.gaboron.echo.ReportAssets
-import dev.gaboron.echo.ReportEdition
-import dev.gaboron.echo.ReportModule
-import dev.gaboron.echo.ReportResources
-import dev.gaboron.echo.previewapi.PreviewResultEditor
-import dev.gaboron.echo.previewapi.ReportPreviewControls
+import dev.gaboron.echo.previewapi.PreviewData
+import dev.gaboron.echo.previewapi.ReportPreview
 import dev.gaboron.echo.reportapi.ReportArtworkProgram
 import dev.gaboron.echo.reportapi.ReportCoverMotion
+import dev.gaboron.echo.reportapi.ReportDamage
+import dev.gaboron.echo.reportapi.ReportEvent
+import dev.gaboron.echo.reportapi.ReportInput
 import dev.gaboron.echo.reportapi.ReportPage
-import java.io.IOException
 import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.time.ZoneId
 import java.util.HexFormat
-import java.util.Properties
 import java.util.ServiceLoader
+import java.util.function.Consumer
 import java.util.zip.ZipFile
-import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
-import kotlin.io.path.readText
 
-internal class StudioWorkspace(
-    val root: Path,
-    val home: Path,
-    val plugin: Path,
-    val offline: Boolean,
-    val python: String = System.getenv("ECHO_STUDIO_PYTHON") ?: "python"
-) {
-    val scenarios = ScenarioStore(home)
-    private val windows = System.getProperty("os.name").startsWith("Windows")
+internal val periodPattern = Regex("[0-9]{4}(-(0[1-9]|1[0-2]))?")
+
+internal class StudioWorkspace(val root: Path, private val plugin: Path, private val offline: Boolean) {
+    private val cache = root.resolve("build/studio-workspace")
 
     fun periods(): List<String> = listOf("month", "year").flatMap { kind ->
         val folder = root.resolve("editions/$kind")
-        if (!folder.isDirectory()) emptyList() else Files.list(folder).use { entries ->
-            entries.filter { periodPattern.matches(it.name) && it.resolve("edition.properties").isRegularFile() }
+        if (!folder.isDirectory()) emptyList() else Files.list(folder).use { paths ->
+            paths.filter { periodPattern.matches(it.name) && it.resolve("edition.properties").isRegularFile() }
                 .map { it.name }.toList()
         }
-    }.distinct().sortedDescending()
+    }.sortedDescending()
 
-    fun source(period: String): Path {
-        require(periodPattern.matches(period)) { "无效期号：$period" }
-        return root.resolve("editions/${if (period.length == 4) "year" else "month"}/$period")
-    }
-
-    fun filesChanged(period: String): List<Pair<Path, Long>> =
+    fun stamps(period: String): List<Triple<Path, Long, Long>> =
         listOf(source(period), root.resolve("programs/$period/src")).flatMap { folder ->
             if (!folder.isDirectory()) emptyList() else Files.walk(folder).use { paths ->
                 paths.filter(Files::isRegularFile).sorted().map {
-                    it to Files.getLastModifiedTime(it).toMillis()
+                    Triple(it, Files.getLastModifiedTime(it).toMillis(), Files.size(it))
                 }.toList()
             }
         }
 
+    private fun source(period: String): Path {
+        require(periodPattern.matches(period)) { "无效期号 $period。" }
+        return root.resolve("editions/${if (period.length == 4) "year" else "month"}/$period")
+    }
+
     fun build(period: String, log: (String) -> Unit = {}): Path {
-        require(source(period).resolve("edition.properties").isRegularFile()) { "找不到报告期号 $period" }
-        val java = Path.of(System.getProperty("java.home"), "bin", if (windows) "java.exe" else "java")
+        require(source(period).resolve("edition.properties").isRegularFile()) { "找不到期号 $period。" }
+        val bin = if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java"
         val wrapper = plugin.resolve("gradle/wrapper/gradle-wrapper.jar")
-        require(wrapper.isRegularFile()) { "找不到相邻插件工作树的 Gradle Wrapper：$wrapper" }
-        val command = listOf(java.toString(), "--enable-native-access=ALL-UNNAMED", "-classpath", wrapper.toString(), "org.gradle.wrapper.GradleWrapperMain",
-            "-p", root.toString(), "studioBuild", "-PpreviewPeriod=$period", "-PechoPluginDir=$plugin",
-            "--project-cache-dir", home.resolve("gradle/$period").toString(), "--console=plain") +
-            if (offline) listOf("--offline") else emptyList()
-        runTool(command, log)
-        val output = root.resolve("build/report-preview/studio/$period")
-        val flags = Properties().apply { Files.newInputStream(output.resolve("studio.properties")).use(::load) }
-        val inputs = buildList {
-            add(output.resolve("artwork.zip"))
-            if (flags.getProperty("program").toBoolean()) add(output.resolve("program.jar"))
-            if (flags.getProperty("controls").toBoolean()) add(output.resolve("preview-controls.jar"))
-        }
-        val version = digest(inputs)
-        val snapshot = home.resolve("builds/$period/$version")
-        Files.createDirectories(snapshot)
-        for (input in inputs) {
-            val copy = snapshot.resolve(input.name)
-            if (!copy.exists()) {
-                try {
-                    Files.copy(input, copy)
-                } catch (_: java.nio.file.FileAlreadyExistsException) {
-                    // Another Studio instance already saved this build.
-                }
-            }
-        }
-        return snapshot
-    }
-
-    fun open(period: String, path: Path): LoadedEdition {
-        val directory = path.isDirectory()
-        return LoadedEdition(
-            period, if (directory) path.resolve("artwork.zip") else path,
-            path.resolve("program.jar").takeIf { directory && it.isRegularFile() },
-            path.resolve("preview-controls.jar").takeIf { directory && it.isRegularFile() },
-            home.resolve("modules")
-        )
-    }
-
-    fun choices(report: LoadedEdition): List<SceneChoice> {
-        val builtIn = samples.map { (id, label) ->
-            SceneChoice(id, label, StudioScenario(label = label, pictureMode = if (id == "missing") "none" else "local"))
-        }
-        val defined = report.controls?.scenarios().orEmpty().map { scene ->
-            SceneChoice("edition-${localName(scene.id)}", scene.label,
-                StudioScenario(label = scene.label, sample = scene.sample, seed = scene.seed,
-                    events = scene.events, pictureMode = scene.pictureMode).validate(), scene)
-        }
-        val saved = scenarios.saved()
-        val overridden = saved.map { it.id }.toSet()
-        return (builtIn + defined).filterNot { it.id in overridden } + saved
-    }
-
-    fun runTool(command: List<String>, log: (String) -> Unit = {}) {
-        val process = ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true).start()
-        val tail = ArrayDeque<String>()
+        require(wrapper.isRegularFile()) { "找不到 Gradle Wrapper：$wrapper" }
+        val java = Path.of(System.getProperty("java.home"), "bin", bin)
+        val args = listOf(java.toString(), "--enable-native-access=ALL-UNNAMED", "-cp", wrapper.toString(),
+            "org.gradle.wrapper.GradleWrapperMain", "-p", root.toString(), "studioBuild",
+            "-PpreviewPeriod=$period", "-PechoPluginDir=$plugin", "--project-cache-dir",
+            cache.resolve("gradle").toString(), "--console=plain") + if (offline) listOf("--offline") else emptyList()
+        val child = ProcessBuilder(args).directory(root.toFile()).redirectErrorStream(true).start()
         try {
-            process.inputStream.bufferedReader().useLines { lines ->
-                lines.forEach { line ->
-                    if (tail.size >= 35) tail.removeFirst()
-                    tail.addLast(line)
+            val lines = ArrayDeque<String>()
+            child.inputStream.bufferedReader().useLines {
+                it.forEach { line ->
+                    if (lines.size == 30) lines.removeFirst()
+                    lines.addLast(line)
                     log(line)
                 }
             }
-            val status = process.waitFor()
-            if (status != 0) throw IOException("命令退出 $status\n${tail.joinToString("\n")}")
+            check(child.waitFor() == 0) { lines.joinToString("\n") }
         } finally {
-            if (process.isAlive) process.destroy()
+            if (child.isAlive) child.destroy()
         }
+        val archive = root.resolve("build/report-preview/studio/$period/preview.zip")
+        val snapshot = cache.resolve("builds/$period/${sha256(archive)}.zip")
+        writeOnce(snapshot) { Files.readAllBytes(archive) }
+        return snapshot
     }
+
+    fun open(period: String, archive: Path, preview: Boolean = true) =
+        LoadedEdition(period, archive, cache.resolve("modules/${sha256(archive)}"), preview)
 }
 
-internal fun digest(files: List<Path>): String {
-    val hash = MessageDigest.getInstance("SHA-256")
-    for (file in files) {
-        // A digest of digests preserves file boundaries in multi-file workspace snapshots.
-        val part = if (files.size == 1) hash else MessageDigest.getInstance("SHA-256")
-        Files.newInputStream(file).use { input ->
-            val bytes = ByteArray(64 * 1024)
-            while (true) {
-                val count = input.read(bytes)
-                if (count < 0) break
-                part.update(bytes, 0, count)
-            }
-        }
-        if (part !== hash) hash.update(part.digest())
-    }
-    return HexFormat.of().formatHex(hash.digest())
-}
-
-internal class LoadedEdition(
-    period: String,
-    val archive: Path,
-    programPath: Path?,
-    controlsPath: Path?,
-    moduleCache: Path
-) : AutoCloseable {
+internal class LoadedEdition(period: String, val archive: Path, cache: Path, loadPreview: Boolean) : AutoCloseable {
     val edition = ReportEdition.create(period, "", null)
-    val assets: ReportAssets = ReportAssets.read(archive)
-    val coverPath = if (assets.hasCoverProgram()) extract(ReportAssets.COVER_PROGRAM, moduleCache) else null
-    private val reportPath = programPath ?: if (assets.hasProgram()) extract(ReportAssets.PROGRAM, moduleCache) else null
+    val assets = ReportAssets.read(archive)
     private val modules = mutableListOf<AutoCloseable>()
-    private val reportModule = reportPath?.let { ReportModule.open(it).also(modules::add) }
-    private val coverModule = try {
-        coverPath?.let { ReportModule.open(it, ReportCoverMotion::class.java).also(modules::add) }
-    } catch (failure: Throwable) {
-        close()
-        throw failure
-    }
-    val controls: ReportPreviewControls? = try {
-        controlsPath?.let { path ->
-            val parent = reportModule?.loader() ?: ReportPreviewControls::class.java.classLoader
-            val loader = URLClassLoader(arrayOf(path.toUri().toURL()), parent).also(modules::add)
-            val found = ServiceLoader.load(ReportPreviewControls::class.java, loader).stream()
-                .filter { it.type().classLoader == loader }.toList()
-            require(found.size <= 1) { "预览 JAR 只能注册一个 ReportPreviewControls。" }
-            found.firstOrNull()?.get()
-        }
-    } catch (failure: Throwable) {
-        close()
-        throw failure
-    }
-    val hasProgram: Boolean get() = reportModule != null
+    private val program: ReportModule<dev.gaboron.echo.reportapi.ReportProgram>?
+    private val motion: ReportModule<ReportCoverMotion>?
+    private val preview: ReportPreview?
 
-    fun motion() = coverModule?.provider()?.get()
-
-    fun calculate(scene: SceneChoice, reportDamage: (String) -> Unit = {}): ByteArray? {
-        val program = reportModule?.provider()?.get() ?: return null
-        val input = scene.scenario.input(edition)
-        val withDiagnostics = object : dev.gaboron.echo.reportapi.ReportInput by input {
-            override fun readEvents(events: java.util.function.Consumer<dev.gaboron.echo.reportapi.ReportEvent>,
-                                    damage: java.util.function.Consumer<dev.gaboron.echo.reportapi.ReportDamage>) {
-                input.readEvents(events) {
-                    reportDamage(it.toString())
-                    damage.accept(it)
-                }
+    init {
+        try {
+            program = extract(ReportAssets.PROGRAM, cache)?.let { ReportModule.open(it).also(modules::add) }
+            motion = extract(ReportAssets.COVER_PROGRAM, cache)?.let {
+                ReportModule.open(it, ReportCoverMotion::class.java).also(modules::add)
             }
-        }
-        return program.calculate(withDiagnostics).let { scene.definition?.editResult?.invoke(it) ?: it }
-    }
-
-    fun pages(scene: SceneChoice, diagnostics: (String) -> Unit = {}): StudioPages {
-        val result = scene.scenario.resultBytes() ?: calculate(scene, diagnostics)
-        val artwork = StudioPictures(scene.scenario)
-        val pages = if (result == null) emptyList() else {
-            val program = requireNotNull(reportModule) { "这个期号没有统计程序。" }.provider().get()
-            when (program) {
-                is ReportArtworkProgram -> {
-                    program.prepareArtwork(result.copyOf(), artwork)
-                    program.pages(result.copyOf(), artwork)
-                }
-                else -> program.pages(result.copyOf())
-            }
-        }
-        return StudioPages(result, pages, artwork.requests.toList())
-    }
-
-    fun editor(page: Int, result: ByteArray): PreviewResultEditor? {
-        val controls = controls ?: return null
-        controls.editor(page, result.copyOf())?.let { return it }
-        val fields = controls.numbers(page, result.copyOf())
-        if (fields.isEmpty()) return null
-        val numbers = fields.associate { field -> field.label to field.value }
-        return PreviewResultEditor("统计结果", json.toJson(numbers)) { draft ->
-            val values = com.google.gson.JsonParser.parseString(draft).asJsonObject
-            var updated = result
-            for ((index, field) in fields.withIndex()) {
-                val value = values[field.label]?.asBigDecimal ?: continue
-                if (value.compareTo(field.value) != 0) {
-                    updated = controls.numbers(page, updated.copyOf())[index].update(value)
-                }
-            }
-            updated
+            preview = if (loadPreview) extract("preview.jar", cache)?.let { jar ->
+                val parent = program?.loader() ?: ReportPreview::class.java.classLoader
+                val loader = URLClassLoader(arrayOf(jar.toUri().toURL()), parent).also(modules::add)
+                val entries = ServiceLoader.load(ReportPreview::class.java, loader).stream()
+                    .filter { it.type().classLoader == loader }.toList()
+                require(entries.size == 1) { "preview.jar 应注册一个 ReportPreview 服务。" }
+                entries.single().get()
+            } else null
+        } catch (failure: Throwable) {
+            close()
+            throw failure
         }
     }
 
-    private fun extract(name: String, cache: Path): Path {
-        val folder = cache.resolve(digest(listOf(archive)))
-        Files.createDirectories(folder)
-        val jar = folder.resolve(name)
-        if (!jar.exists()) {
-            val pending = Files.createTempFile(folder, "studio-", ".jar")
-            ZipFile(archive.toFile()).use { zip ->
-                zip.getInputStream(zip.getEntry(name)).use { input ->
-                    Files.write(pending, ReportResources.readBounded(input, ReportAssets.MAX_PROGRAM))
-                }
-            }
-            try {
-                Files.move(pending, jar, StandardCopyOption.ATOMIC_MOVE)
-            } catch (exists: java.nio.file.FileAlreadyExistsException) {
-                if (!jar.isRegularFile()) throw exists
-            }
-        }
-        return jar
+    val hasProgram get() = program != null
+    val titles get() = preview?.titles().orEmpty()
+    private val period = input(emptyList())
+
+    fun motion(): ReportCoverMotion? = motion?.provider()?.get()
+    fun typical(): PreviewData = preview?.typical(period) ?: PreviewData()
+
+    fun stats(data: PreviewData, history: Path? = null): ByteArray? =
+        program?.provider()?.get()?.calculate(history?.let { localHistory(edition, it, null) } ?: input(data.events))
+
+    fun pages(data: PreviewData, result: ByteArray? = data.result ?: stats(data)): List<ReportPage> {
+        if (result == null) return emptyList()
+        val author = requireNotNull(program).provider().get()
+        return if (author is ReportArtworkProgram) {
+            author.prepareArtwork(result.copyOf(), data.artwork)
+            author.pages(result.copyOf(), data.artwork)
+        } else author.pages(result.copyOf())
     }
 
-    override fun close() {
-        for (module in modules.asReversed()) module.close()
+    fun variants(data: PreviewData, result: ByteArray?) =
+        if (result == null) emptyList() else preview?.variants(period, data, result.copyOf()).orEmpty()
+
+    private fun input(events: List<ReportEvent>) = object : ReportInput {
+        override fun id() = edition.id()
+        override fun start() = edition.start()
+        override fun end() = edition.end()
+        override fun calendarZone(): ZoneId = ZoneId.systemDefault()
+        override fun readEvents(read: Consumer<ReportEvent>, damage: Consumer<ReportDamage>) = events.forEach(read::accept)
     }
+
+    private fun extract(name: String, cache: Path): Path? = ZipFile(archive.toFile()).use { zip ->
+        val entry = zip.getEntry(name) ?: return null
+        cache.resolve(name).also { file ->
+            writeOnce(file) { zip.getInputStream(entry).use { ReportResources.readBounded(it, ReportAssets.MAX_PROGRAM) } }
+        }
+    }
+
+    override fun close() = modules.asReversed().forEach(AutoCloseable::close)
 }
 
-internal data class StudioPages(val result: ByteArray?, val body: List<ReportPage>, val pictures: List<PictureKey>)
+internal fun sha256(path: Path): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    Files.newInputStream(path).use { input ->
+        val bytes = ByteArray(65536)
+        var count = input.read(bytes)
+        while (count != -1) {
+            digest.update(bytes, 0, count)
+            count = input.read(bytes)
+        }
+    }
+    return HexFormat.of().formatHex(digest.digest())
+}
+
+private fun writeOnce(file: Path, bytes: () -> ByteArray) {
+    if (file.isRegularFile()) return
+    Files.createDirectories(file.parent)
+    val pending = Files.createTempFile(file.parent, ".studio-", ".pending")
+    Files.write(pending, bytes())
+    Files.move(pending, file, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+}

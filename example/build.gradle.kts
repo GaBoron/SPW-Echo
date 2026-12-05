@@ -31,18 +31,15 @@ if (project != rootProject) {
 
     val preview = sourceSets.create("preview")
     kotlin.target.compilations.getByName("preview").associateWith(kotlin.target.compilations.getByName("main"))
-    if (authored.isDirectory) {
-        val previewRoot = authored.resolveSibling("preview")
-        preview.java.setSrcDirs(listOf(previewRoot.resolve("java")))
-        preview.resources.setSrcDirs(listOf(previewRoot.resolve("resources")))
-        kotlin.sourceSets.named("preview") { kotlin.setSrcDirs(listOf(previewRoot.resolve("kotlin"))) }
-    }
+    val previewRoot = authored.resolveSibling("preview")
+    preview.java.setSrcDirs(listOf(previewRoot.resolve("java")))
+    preview.resources.setSrcDirs(listOf(previewRoot.resolve("resources")))
+    kotlin.sourceSets.named("preview") { kotlin.setSrcDirs(listOf(previewRoot.resolve("kotlin"))) }
     configurations[preview.compileOnlyConfigurationName].extendsFrom(configurations.compileOnly.get())
     dependencies.add(preview.compileOnlyConfigurationName, sourceSets.main.get().output)
-    dependencies.add(preview.compileOnlyConfigurationName, "com.google.code.gson:gson:2.14.0")
-    tasks.register<Jar>("previewControlsJar") {
+    tasks.register<Jar>("previewJar") {
         from(preview.output)
-        archiveFileName.set("preview-controls.jar")
+        archiveFileName.set("preview.jar")
     }
 }
 

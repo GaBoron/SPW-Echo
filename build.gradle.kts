@@ -33,9 +33,7 @@ kotlin.sourceSets.main {
         "dev/gaboron/echo/Studio*.kt",
         "dev/gaboron/echo/previewapi/**",
         "dev/gaboron/echo/reportapi/**",
-        "dev/gaboron/echo/reports/CompiledReportPage.kt",
-        "dev/gaboron/echo/reports/ReportCoverImage.kt",
-        "dev/gaboron/echo/reports/ReportEditionDesign.kt"
+        "dev/gaboron/echo/reports/ReportCoverImage.kt"
     )
 }
 
@@ -49,7 +47,6 @@ val desktop = when {
 dependencies {
     implementation("org.jetbrains.compose.desktop:desktop-jvm-$desktop:1.13.0-rc01")
     implementation("io.github.moriafly:salt-ui:3.1.0-alpha02")
-    implementation("com.google.code.gson:gson:2.14.0")
 }
 application {
     mainClass.set("dev.gaboron.echo.StudioKt")
@@ -83,9 +80,6 @@ require(Regex("[0-9]{4}(-(0[1-9]|1[0-2]))?").matches(period)) { "Use YYYY or YYY
 extra["previewPeriod"] = period
 val edition = file("editions/${if (period.length == 4) "year" else "month"}/$period")
 val authoredSources = file("programs/$period/src/main").isDirectory
-val existingProgram = providers.gradleProperty("previewProgram").orNull?.let { file(it) }
-    ?: edition.resolve("program.jar").takeIf { !authoredSources && it.isFile }
-val existingControls = providers.gradleProperty("previewControls").orNull?.let { file(it) }
 val coverSource = file("programs/$period/src/cover")
 val cover = sourceSets.create("cover") {
     java.setSrcDirs(listOf(coverSource.resolve("java")))
@@ -110,40 +104,27 @@ val previewCover = tasks.register<Jar>("previewCoverJar") {
 val coverJar = if (coverSource.isDirectory) previewCover.flatMap { it.archiveFile }
     else providers.provider { layout.projectDirectory.file("${edition.relativeTo(projectDir).invariantSeparatorsPath}/cover.jar") }
 
-// Give the production asset reader a local view of the current artwork. Release files and index stay outside this task.
-val previewArtwork = tasks.register<Zip>("previewArtwork") {
+tasks.register<Zip>("studioBuild") {
     from(edition) { include("edition.properties", "cover.webp", "motion.webp", "pages/**") }
     from(coverJar)
-    destinationDirectory.set(layout.buildDirectory.dir("preview/$period"))
-    archiveFileName.set("artwork.zip")
+    if (authoredSources) {
+        dependsOn(":program:jar")
+        from(layout.buildDirectory.file("preview-program/$period/libs/program.jar"))
+    } else {
+        from(edition.resolve("program.jar"))
+    }
+    if (file("programs/$period/src/preview").isDirectory) {
+        dependsOn(":program:previewJar")
+        from(layout.buildDirectory.file("preview-program/$period/libs/preview.jar"))
+    }
+    destinationDirectory.set(layout.buildDirectory.dir("studio/$period"))
+    archiveFileName.set("preview.zip")
 }
 
 tasks.named<JavaExec>("run") {
     systemProperty("echo.studio.root", projectDir.absolutePath)
     systemProperty("echo.studio.plugin", plugin.absolutePath)
-    for (key in listOf("previewPeriod", "previewFace", "previewPage", "previewEcho", "previewPictures", "previewZone")) {
+    for (key in listOf("previewPeriod", "previewPage")) {
         providers.gradleProperty(key).orNull?.let { systemProperty("echo.studio.$key", it) }
-    }
-}
-
-tasks.register<Copy>("studioBuild") {
-    into(layout.buildDirectory.dir("studio/$period"))
-    from(previewArtwork)
-    if (existingProgram != null) from(existingProgram) { rename { "program.jar" } }
-    else if (authoredSources) {
-        dependsOn(":program:jar")
-        from(layout.buildDirectory.file("preview-program/$period/libs/program.jar"))
-    }
-    if (existingControls != null) from(existingControls) { rename { "preview-controls.jar" } }
-    else if (existingProgram == null && authoredSources) {
-        dependsOn(":program:previewControlsJar")
-        from(layout.buildDirectory.file("preview-program/$period/libs/preview-controls.jar"))
-    }
-    val hasProgram = existingProgram != null || authoredSources
-    val hasControls = existingControls != null || (existingProgram == null && authoredSources)
-    inputs.property("hasProgram", hasProgram)
-    inputs.property("hasControls", hasControls)
-    doLast {
-        destinationDir.resolve("studio.properties").writeText("program=$hasProgram\ncontrols=$hasControls\n")
     }
 }
