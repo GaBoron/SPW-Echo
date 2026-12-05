@@ -12,7 +12,7 @@
 
 ## 维护与备份
 
-`reports` 分支的 `index.tsv` 分别登记 `#cover` 预发行封面和正式报告，也可以用 `#period` 先登记期号，让 Echo 在素材就绪前按期结算。两类资源各有版本及 SHA-256。封面包包含 `edition.properties`、`cover.webp` 和可选的 `motion.webp`。正式资源还包含 `program.jar`，可以指定发行时间，默认从周期结束并完成结算后开始发行。
+`reports` 分支的 `index.tsv` 分别登记 `#cover` 预发行封面和正式报告，也可以用 `#period` 先登记期号，让 Echo 在素材就绪前按期结算。两类资源各有版本及 SHA-256。封面包包含 `edition.properties` 和 `cover.webp`。使用实时落叶时在配置中声明 `motion.effect=falling-leaves`，使用帧动画时附上 `motion.webp` 及帧参数。正式资源还包含 `program.jar`，可以指定发行时间，默认从周期结束并完成结算后开始发行。
 
 收听周文件、`reports` 目录的报告档案、`report-resources` 目录的资源版本均保存在本机。迁移已收藏报告时应同时复制档案和资源目录。
 

@@ -48,8 +48,12 @@ internal class ReportCoverImage(private val assets: ReportAssets) {
             return
         }
         val motion = assets.motion()
-        val active = if (playMotion && LocalWindowInfo.current.isWindowFocused) motion else null
-        val moving = if (active == null) Modifier else MotionSheet(assets, active)
+        val moving = when {
+            !playMotion || !LocalWindowInfo.current.isWindowFocused -> Modifier
+            assets.fallingLeaves() -> FallingLeafMotion()
+            motion != null -> MotionSheet(assets, motion)
+            else -> Modifier
+        }
         Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize().then(moving), contentScale = ContentScale.Crop)
     }
 }

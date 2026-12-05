@@ -28,6 +28,29 @@ public class ReportResourcesTest {
     private static final Instant BOUNDARY = Instant.parse("2026-12-31T16:00:00Z");
     private static final Clock CLOCK = Clock.fixed(BOUNDARY.plusSeconds(15), ZONE);
 
+    @Test public void coverMetadataSelectsOneOptionalMotionSource() throws IOException {
+        var archive = root().resolve("artwork.zip");
+        String leafEffect = "motion.effect=falling-leaves\n";
+        String frames = "motion.frames=2\nmotion.columns=2\nmotion.frameMillis=100\n";
+
+        writeArtwork(archive, "", false);
+        assertFalse(ReportAssets.read(archive).hasMotion());
+
+        writeArtwork(archive, leafEffect, false);
+        var leaves = ReportAssets.read(archive);
+        assertTrue(leaves.hasMotion());
+        assertTrue(leaves.fallingLeaves());
+        assertNull(leaves.motion());
+
+        writeArtwork(archive, frames, true);
+        var legacy = ReportAssets.read(archive);
+        assertFalse(legacy.fallingLeaves());
+        assertEquals(new ReportAssets.Motion(2, 2, 100), legacy.motion());
+
+        writeArtwork(archive, leafEffect + frames, true);
+        assertThrows(IOException.class, () -> ReportAssets.read(archive));
+    }
+
     @Test public void aCollectedBundleIsPinnedAcrossIndexUpdatesAndAvailableOffline() throws Exception {
         var root = root();
         var store = new WeekStore(root, ZONE);
@@ -349,6 +372,14 @@ public class ReportResourcesTest {
         zip.putNextEntry(entry);
         zip.write(data);
         zip.closeEntry();
+    }
+
+    private static void writeArtwork(Path path, String motion, boolean sheet) throws IOException {
+        try (var zip = new ZipOutputStream(Files.newOutputStream(path))) {
+            addEntry(zip, "edition.properties", ("schema=1\n" + motion).getBytes(StandardCharsets.UTF_8));
+            addEntry(zip, "cover.webp", new byte[]{1});
+            if (sheet) addEntry(zip, "motion.webp", new byte[]{1});
+        }
     }
 
     static ReportRelease release(String version, byte[] bundle) throws Exception {

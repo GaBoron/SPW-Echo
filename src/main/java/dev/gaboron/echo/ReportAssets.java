@@ -10,7 +10,8 @@ import java.util.Properties;
 import java.util.zip.ZipFile;
 
 /** Cover and compatibility metadata from a verified report bundle. */
-public record ReportAssets(Path archive, String title, Motion motion, List<Page> pages, boolean hasProgram) {
+public record ReportAssets(Path archive, String title, Motion motion, boolean fallingLeaves, List<Page> pages,
+                           boolean hasProgram) {
     private static final int MAX_IMAGE = 16 * 1024 * 1024;
     private static final String COVER = "cover.webp";
     private static final String SHEET = "motion.webp";
@@ -19,6 +20,10 @@ public record ReportAssets(Path archive, String title, Motion motion, List<Page>
 
     public record Motion(int frames, int columns, int frameMillis) {}
     public record Page(String title, String text, String image) {}
+
+    public boolean hasMotion() {
+        return fallingLeaves || motion != null;
+    }
 
     boolean hasBody() {
         return hasProgram || pages.stream().anyMatch(page ->
@@ -34,6 +39,11 @@ public record ReportAssets(Path archive, String title, Motion motion, List<Page>
             }
             if (!"1".equals(manifest.getProperty("schema"))) throw new IOException("Unsupported report bundle schema");
             entry(zip, COVER, MAX_IMAGE);
+            String effect = manifest.getProperty("motion.effect");
+            boolean fallingLeaves = "falling-leaves".equals(effect);
+            if (effect != null && (!fallingLeaves || manifest.containsKey("motion.frames"))) {
+                throw new IOException("Invalid report cover motion effect");
+            }
             Motion motion = null;
             if (manifest.containsKey("motion.frames")) {
                 entry(zip, SHEET, MAX_IMAGE);
@@ -55,8 +65,8 @@ public record ReportAssets(Path archive, String title, Motion motion, List<Page>
                 }
                 pages.add(new Page(manifest.getProperty(prefix + "title", ""), manifest.getProperty(prefix + "text", ""), image));
             }
-            return new ReportAssets(archive, manifest.getProperty("cover.title", ""), motion, List.copyOf(pages),
-                    hasProgram);
+            return new ReportAssets(archive, manifest.getProperty("cover.title", ""), motion, fallingLeaves,
+                    List.copyOf(pages), hasProgram);
         } catch (IllegalArgumentException failure) {
             throw new IOException("Invalid report bundle manifest", failure);
         }
