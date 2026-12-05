@@ -1,5 +1,6 @@
 package dev.gaboron.echo;
 
+import dev.gaboron.echo.reportapi.ReportArtwork;
 import dev.gaboron.echo.reportapi.ReportArtworkProgram;
 import dev.gaboron.echo.reportapi.ReportCoverMotion;
 import dev.gaboron.echo.reportapi.ReportPage;
@@ -63,6 +64,7 @@ public final class ReportService {
     private final Map<String, Long> retry = new HashMap<>();
     private final Map<ReportRelease, ReportModule<ReportProgram>> modules = new HashMap<>();
     private final Map<ReportRelease, ReportModule<ReportCoverMotion>> coverModules = new HashMap<>();
+    private final Set<ReportRelease> rendering = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean progressRequested = new AtomicBoolean();
     private final CompletableFuture<ZoneId> catalogZone = new CompletableFuture<>();
     private volatile Collection collection = Collection.EMPTY;
@@ -92,7 +94,7 @@ public final class ReportService {
     }
 
     public CompletableFuture<ReportAssets> requestAssets(ReportRelease release) {
-        var request = resources.request(release);
+        var request = resources.requestCurrent(release, false);
         if (!release.coverOnly()) {
             request.thenAccept(assets -> {
                 if (assets.hasBody()) submit(() -> pinLegacy(release));
@@ -106,7 +108,8 @@ public final class ReportService {
         if (report == null || report.release() == null || report.programResult() == null) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("No saved Echo report program result"));
         }
-        return resources.request(report.release()).thenApplyAsync(ignored -> {
+        rendering.add(report.release());
+        return resources.requestCurrent(report.release(), false).thenApplyAsync(ignored -> {
             try {
                 return module(report.release()).provider().get();
             } catch (IOException | RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
@@ -114,10 +117,8 @@ public final class ReportService {
                 throw new CompletionException(failure);
             }
         }, worker).thenApplyAsync(program -> {
-            var result = report.resultBytes();
             try {
-                return List.copyOf(program instanceof ReportArtworkProgram illustrated
-                        ? illustrated.pages(result, pictures.forEdition(id)) : program.pages(result));
+                return pages(program, report, pictures.forEdition(id));
             } catch (RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
                 LOG.log(System.Logger.Level.WARNING, "Could not render Echo report pages for " + id, failure);
                 throw new CompletionException(failure);
@@ -126,7 +127,8 @@ public final class ReportService {
     }
 
     public CompletableFuture<ReportCoverMotion> requestCoverMotion(ReportRelease release) {
-        return resources.request(release).thenApplyAsync(assets -> {
+        rendering.add(release);
+        return resources.requestCurrent(release, false).thenApplyAsync(assets -> {
             if (!assets.hasCoverProgram()) return null;
             try {
                 var module = coverModules.get(release);
@@ -140,6 +142,12 @@ public final class ReportService {
                 throw new CompletionException(failure);
             }
         }, worker);
+    }
+
+    private static List<ReportPage> pages(ReportProgram program, ListeningReport report, ReportArtwork artwork) {
+        var result = report.resultBytes();
+        return List.copyOf(program instanceof ReportArtworkProgram illustrated
+                ? illustrated.pages(result, artwork) : program.pages(result));
     }
 
     private ReportModule<ReportProgram> module(ReportRelease release) throws IOException {
@@ -170,20 +178,19 @@ public final class ReportService {
     private Set<ReportRelease> shelfResources(long time) {
         var releases = new LinkedHashSet<ReportRelease>();
         for (var report : collection.reports()) {
-            var release = availableRelease(report, time);
+            var release = latestRelease(report, time);
             if (release != null) releases.add(release);
         }
         for (var locked : collection.locked()) {
             var ready = settled.get(locked.id());
-            var official = ready == null ? null : availableRelease(ready.report(), time);
+            var official = ready == null ? null : latestRelease(ready.report(), time);
             var release = official != null ? official : locked.cover();
             if (release != null) releases.add(release);
         }
         return releases;
     }
 
-    private ReportRelease availableRelease(ListeningReport report, long time) {
-        if (report.release() != null) return report.release();
+    private ReportRelease latestRelease(ListeningReport report, long time) {
         var edition = editions.get(report.id());
         return edition != null && time >= edition.releaseMillis(report.calendarZone()) ? edition.resources() : null;
     }
@@ -195,7 +202,7 @@ public final class ReportService {
         int count = 0;
         for (var release : releases) {
             int percent = 15 + 75 * ++count / releases.size();
-            downloads = downloads.thenCompose(result -> resources.request(release, true).handle((bundle, failure) -> {
+            downloads = downloads.thenCompose(result -> resources.requestCurrent(release, true).handle((bundle, failure) -> {
                 if (bundle != null && (release.coverOnly() || bundle.hasBody())) result.put(release, bundle);
                 progress.accept(percent);
                 return result;
@@ -209,17 +216,51 @@ public final class ReportService {
         boolean complete = true;
         for (var ready : List.copyOf(settled.values())) {
             var id = ready.report().id();
-            if (assets.containsKey(availableRelease(ready.report(), time))) {
+            if (assets.containsKey(latestRelease(ready.report(), time))) {
                 retry.remove(id);
                 publishIfReady(ready, time);
                 if (settled.containsKey(id)) complete = false;
             }
         }
-        for (var release : assets.keySet()) {
-            if (!release.coverOnly()) pinLegacy(release);
+        for (var entry : assets.entrySet()) {
+            var release = entry.getKey();
+            if (release.coverOnly()) {
+                var edition = editions.get(release.id());
+                if (edition != null && release.equals(edition.cover())) {
+                    resources.recycleSuperseded(release, Set.copyOf(rendering));
+                }
+            } else {
+                var report = published.get(release.id());
+                if (report != null && release.equals(latestRelease(report, time))) {
+                    if (updateCollectedResource(report, release, entry.getValue())) {
+                        resources.recycleSuperseded(release, Set.copyOf(rendering));
+                    } else {
+                        complete = false;
+                    }
+                }
+            }
         }
         updateShelf(zone, time);
         return complete;
+    }
+
+    private boolean updateCollectedResource(ListeningReport report, ReportRelease release, ReportAssets assets) {
+        if (release.equals(report.release())) return true;
+        try {
+            if (report.programResult() != null) {
+                if (!assets.hasProgram()) throw new IOException("Updated Echo report cannot read the saved result");
+                try (var replacement = ReportModule.open(resources.programJar(release))) {
+                    pages(replacement.provider().get(), report, ReportArtwork.NONE);
+                }
+            }
+            var updated = report.withRelease(release);
+            save(new Saved(updated, null), REPORT_SUFFIX);
+            published.put(report.id(), updated);
+            return true;
+        } catch (IOException | RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
+            LOG.log(System.Logger.Level.WARNING, "Could not update collected Echo report resources for " + report.id(), failure);
+            return false;
+        }
     }
 
     void start(ZoneId zone) {

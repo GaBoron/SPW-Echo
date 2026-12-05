@@ -88,7 +88,7 @@ internal data class ReportCover(
     val lockMessage: String? = null,
     val dynamic: Boolean = false,
     val pendingAssets: ReportRelease? = null,
-    val hasProgramResult: Boolean = false
+    val savedSummary: ReportPage? = null
 )
 
 internal const val REPORT_CARD_RATIO = 9f / 16f
@@ -206,11 +206,11 @@ private class OpenedReport(val card: ReportCover, val origin: () -> Rect)
 @Composable
 private fun OpenReport(card: ReportCover, origin: () -> Rect, service: ReportService, onClosed: () -> Unit) {
     val body by produceState(card.pages, card.id, service) {
-        if (card.hasProgramResult) {
+        if (card.savedSummary != null) {
             val pages = suspendCancellableCoroutine { continuation ->
                 service.requestPages(card.id).whenComplete { pages, _ -> continuation.resume(pages) }
             }
-            value = pages?.map(::programPage) ?: listOf({ ReportBodyUnavailable() })
+            value = pages?.map(::programPage)?.ifEmpty { null } ?: listOf(card.savedSummary)
         }
     }
     ReportViewer(card.copy(pages = body), origin, onClosed)
@@ -232,15 +232,15 @@ private fun lockedCard(edition: ReportService.LockedEdition, design: ReportEditi
 private fun reportCard(report: ListeningReport, release: ReportRelease?, design: ReportEditionDesign?): ReportCover {
     val title = reportTitle(report)
     val compiled = report.programResult() != null
+    val summary: ReportPage = { ReportSummary(report) }
     val pages: List<ReportPage> = when {
         compiled -> emptyList()
-        design != null -> design.pages(report)
-        else -> listOf({ ReportSummary(report) })
+        else -> design?.pages(report).orEmpty().ifEmpty { listOf(summary) }
     }
     return ReportCover(report.id(), title, design?.cover ?: titleCover(title), pages,
         dynamic = report.coverTier() == CoverTier.DYNAMIC,
         pendingAssets = release.takeIf { design == null },
-        hasProgramResult = compiled)
+        savedSummary = summary.takeIf { compiled })
 }
 
 private fun titleCover(title: String): CoverFace = {

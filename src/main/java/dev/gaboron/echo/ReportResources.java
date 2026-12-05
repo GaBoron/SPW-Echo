@@ -1,5 +1,6 @@
 package dev.gaboron.echo;
 
+import java.awt.Desktop;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -8,10 +9,13 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.zip.ZipInputStream;
 
@@ -34,11 +38,13 @@ public final class ReportResources {
 
     private final Path directory;
     private final Supplier<List<Source>> sources;
+    private final Predicate<Path> recycle;
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().daemon().name("echo-report-resources").factory());
     private final ConcurrentMap<ReportRelease, ReportAssets> verified = new ConcurrentHashMap<>();
     private final ConcurrentMap<ReportRelease, CompletableFuture<ReportAssets>> fetching = new ConcurrentHashMap<>();
     private final ConcurrentMap<ReportRelease, Long> failures = new ConcurrentHashMap<>();
+    private volatile Set<ReportRelease> advertised = Set.of();
     private Function<List<ReportEdition>, CompletableFuture<Void>> applyIndex;
     private CompletableFuture<Void> indexRefresh;
 
@@ -59,8 +65,13 @@ public final class ReportResources {
     }
 
     private ReportResources(Path root, Supplier<List<Source>> sources) {
-        directory = root.resolve("report-resources");
+        this(root, sources, ReportResources::moveToTrash);
+    }
+
+    ReportResources(Path root, Supplier<List<Source>> sources, Predicate<Path> recycle) {
+        directory = root.toAbsolutePath().normalize().resolve("report-resources");
         this.sources = sources;
+        this.recycle = recycle;
     }
 
     synchronized void followIndex(Function<List<ReportEdition>, CompletableFuture<Void>> apply) {
@@ -105,6 +116,12 @@ public final class ReportResources {
             var bytes = fetch(INDEX, MAX_INDEX, ReportResources::parseIndex);
             var index = parseIndex(bytes);
             write(directory.resolve(INDEX), bytes);
+            var online = new HashSet<ReportRelease>();
+            for (var edition : index) {
+                if (edition.resources() != null) online.add(edition.resources());
+                if (edition.cover() != null) online.add(edition.cover());
+            }
+            advertised = Set.copyOf(online);
             LOG.log(System.Logger.Level.INFO,
                     "Refreshed Echo report resource index ({0} editions). Automatic refresh interval is {1} minutes.",
                     index.size(), INDEX_REFRESH_MINUTES);
@@ -115,10 +132,29 @@ public final class ReportResources {
     }
 
     public CompletableFuture<ReportAssets> request(ReportRelease release) {
-        return request(release, false);
+        return request(release, false, false);
     }
 
-    CompletableFuture<ReportAssets> request(ReportRelease release, boolean retryNow) {
+    CompletableFuture<ReportAssets> requestCurrent(ReportRelease release, boolean retryNow) {
+        var present = verified(release);
+        if (present != null) return CompletableFuture.completedFuture(present);
+        if (advertised.contains(release)) return request(release, retryNow, true);
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                try {
+                    var assets = loadCached(release);
+                    if (assets != null) return assets;
+                    throw new IOException("Saved Echo report resources are unavailable locally");
+                } catch (IOException failure) {
+                    throw new UncheckedIOException(failure);
+                }
+            }, worker);
+        } catch (RejectedExecutionException closing) {
+            return CompletableFuture.failedFuture(closing);
+        }
+    }
+
+    private CompletableFuture<ReportAssets> request(ReportRelease release, boolean retryNow, boolean currentOnly) {
         var present = verified(release);
         if (present != null) return CompletableFuture.completedFuture(present);
         var retryAt = failures.get(release);
@@ -131,7 +167,7 @@ public final class ReportResources {
         if (worker.isShutdown()) return CompletableFuture.failedFuture(new IOException("Echo report downloads stopped"));
         var future = fetching.computeIfAbsent(release, key -> {
             try {
-                return CompletableFuture.supplyAsync(() -> acquireUnchecked(key), worker);
+                return CompletableFuture.supplyAsync(() -> acquireUnchecked(key, currentOnly), worker);
             } catch (RejectedExecutionException closed) {
                 return CompletableFuture.failedFuture(closed);
             }
@@ -180,12 +216,25 @@ public final class ReportResources {
         throw new IOException("Missing Echo report resource " + entryName);
     }
 
-    private ReportAssets acquireUnchecked(ReportRelease release) {
+    private Path archive(ReportRelease release) {
+        var folder = release.coverOnly() ? directory.resolve("covers") : directory;
+        return folder.resolve(release.id()).resolve(release.version() + "-" + release.sha256() + ".zip");
+    }
+
+    private ReportAssets loadCached(ReportRelease release) throws IOException {
+        var known = verified(release);
+        if (known != null) return known;
+        var assets = local(archive(release), release);
+        if (assets != null) verified.put(release, assets);
+        return assets;
+    }
+
+    private ReportAssets acquireUnchecked(ReportRelease release, boolean currentOnly) {
         try {
-            var folder = release.coverOnly() ? directory.resolve("covers") : directory;
-            var file = folder.resolve(release.id()).resolve(release.version() + "-" + release.sha256() + ".zip");
-            var assets = local(file, release);
+            var file = archive(release);
+            var assets = loadCached(release);
             if (assets == null) {
+                if (currentOnly && !advertised.contains(release)) throw new IOException("Echo report release was superseded");
                 byte[] bytes = fetch(release.bundleName(), MAX_BUNDLE, candidate -> {
                     if (!hash(candidate).equals(release.sha256())) throw new IOException("Echo report bundle checksum mismatch");
                 });
@@ -203,6 +252,46 @@ public final class ReportResources {
             LOG.log(System.Logger.Level.WARNING, "Could not cache Echo report resources for " + release.id(), failure);
             throw new UncheckedIOException(failure);
         }
+    }
+
+    void recycleSuperseded(ReportRelease current, Set<ReportRelease> inUse) {
+        try {
+            worker.execute(() -> recycleOlderFiles(current, inUse));
+        } catch (RejectedExecutionException closing) {
+            if (!worker.isShutdown()) throw closing;
+        }
+    }
+
+    private void recycleOlderFiles(ReportRelease current, Set<ReportRelease> inUse) {
+        var keep = archive(current);
+        var folder = keep.getParent();
+        if (!advertised.contains(current) || verified(current) == null) return;
+        try {
+            if (!folder.equals(folder.toRealPath())) return;
+            try (var files = Files.list(folder)) {
+                for (var file : files.toList()) {
+                    var name = file.getFileName().toString();
+                    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                            || !name.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}-[0-9a-f]{64}\\.zip(?:\\.(?:cover\\.)?jar)?")) continue;
+                    String bundle = name.substring(0, name.lastIndexOf(".zip") + 4);
+                    var archive = folder.resolve(bundle);
+                    if (archive.equals(keep) || inUse.stream().anyMatch(release -> archive(release).equals(archive))) continue;
+                    if (recycle.test(file)) {
+                        verified.entrySet().removeIf(entry -> entry.getValue().archive().equals(file));
+                    } else {
+                        LOG.log(System.Logger.Level.DEBUG, "Could not recycle superseded Echo resource " + file);
+                    }
+                }
+            }
+        } catch (IOException | SecurityException failure) {
+            LOG.log(System.Logger.Level.WARNING, "Could not recycle superseded Echo report resources", failure);
+        }
+    }
+
+    private static boolean moveToTrash(Path file) {
+        if (!Desktop.isDesktopSupported()) return false;
+        var desktop = Desktop.getDesktop();
+        return desktop.isSupported(Desktop.Action.MOVE_TO_TRASH) && desktop.moveToTrash(file.toFile());
     }
 
     private static ReportAssets local(Path file, ReportRelease release) throws IOException {

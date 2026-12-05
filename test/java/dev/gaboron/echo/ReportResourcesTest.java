@@ -124,6 +124,89 @@ public class ReportResourcesTest {
         }
     }
 
+    @Test public void aCompatibleUpdateRecyclesTheOldBundleAndReusesSavedStatistics() throws Exception {
+        var root = root();
+        var store = new WeekStore(root, ZONE);
+        store.initialize();
+        appendListening(store);
+        var time = new Moment(BOUNDARY.toEpochMilli() - 1_000, 1, ZONE.getId(), 8 * 3_600);
+        store.append(List.of(new EchoEvent(time, "fixture", 42, "test.fact", "host", "p", "r", "parent",
+                Map.of("example", "retained"), time.utc() - 100, null)));
+        var firstBytes = bundle("首版", program(root));
+        var incompatibleBytes = bundle("无兼容程序");
+        var updatedBytes = bundle("新版", program(root, true));
+        var first = release("v1", firstBytes);
+        var incompatible = release("v2", incompatibleBytes);
+        var updated = release("v3", updatedBytes);
+        var manifest = new AtomicReference<>(index(first));
+        var bundles = Map.of(first.bundleName(), firstBytes, incompatible.bundleName(), incompatibleBytes,
+                updated.bundleName(), updatedBytes);
+        var requests = new CopyOnWriteArrayList<String>();
+        var trash = Files.createDirectory(root.resolve("recycled"));
+        ReportResources.Source source = (name, limit) -> {
+            requests.add(name);
+            if (name.equals("index.tsv")) return manifest.get();
+            var bytes = bundles.get(name);
+            if (bytes == null) throw new IOException("Unexpected resource " + name);
+            return bytes;
+        };
+        var files = new ReportResources(root, () -> List.of(source), file -> {
+            try {
+                Files.move(file, trash.resolve(file.getFileName()));
+                return true;
+            } catch (IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+            }
+        });
+        var service = new ReportService(root, CLOCK, files);
+        ListeningReport saved;
+        try {
+            service.start(ZONE);
+            await(() -> service.due(CLOCK.millis()));
+            service.prepare(store, CLOCK.millis());
+            await(() -> service.collection().reports().size() == 1);
+            saved = service.collection().reports().getFirst();
+            assertEquals(first, saved.release());
+            var oldArchive = service.requestAssets(first).get(3, TimeUnit.SECONDS).archive();
+
+            requests.clear();
+            assertTrue(service.refreshResources(ignored -> {}).get(3, TimeUnit.SECONDS).complete());
+            assertEquals(List.of("index.tsv"), requests);
+
+            manifest.set(index(incompatible));
+            requests.clear();
+            assertFalse(service.refreshResources(ignored -> {}).get(3, TimeUnit.SECONDS).complete());
+            assertEquals(List.of("index.tsv", incompatible.bundleName()), requests);
+            assertEquals(saved, service.collection().reports().getFirst());
+            assertTrue(Files.isRegularFile(oldArchive));
+
+            manifest.set(index(updated));
+            requests.clear();
+            assertTrue(service.refreshResources(ignored -> {}).get(3, TimeUnit.SECONDS).complete());
+            assertEquals(List.of("index.tsv", updated.bundleName()), requests);
+            assertEquals(saved.withRelease(updated), service.collection().reports().getFirst());
+            await(() -> Files.isRegularFile(trash.resolve(oldArchive.getFileName())));
+            assertFalse(Files.exists(oldArchive));
+            assertThrows(ExecutionException.class, () -> service.requestAssets(first).get(3, TimeUnit.SECONDS));
+            assertTrue(service.requestPages(first.id()).get(3, TimeUnit.SECONDS).isEmpty());
+            assertEquals(List.of("index.tsv", updated.bundleName()), requests);
+        } finally {
+            service.close();
+        }
+
+        var offline = new ReportService(root, CLOCK, new ReportResources(root, (name, limit) -> {
+            throw new IOException("Offline");
+        }));
+        try {
+            offline.start(ZONE, List::of);
+            await(() -> offline.collection().reports().size() == 1);
+            assertEquals(saved.withRelease(updated), offline.collection().reports().getFirst());
+            assertTrue(offline.requestPages(first.id()).get(3, TimeUnit.SECONDS).isEmpty());
+        } finally {
+            offline.close();
+        }
+    }
+
     @Test public void mismatchedDigestsAndIncompleteBundlesNeverBecomeAvailable() throws Exception {
         var root = root();
         var valid = bundle("封面");
@@ -457,6 +540,10 @@ public class ReportResourcesTest {
     }
 
     private static byte[] program(Path root) throws Exception {
+        return program(root, false);
+    }
+
+    private static byte[] program(Path root, boolean renderOnly) throws Exception {
         var source = Files.writeString(root.resolve("TestEdition.java"), """
                 package fixture;
 
@@ -467,6 +554,7 @@ public class ReportResourcesTest {
 
                 public class TestEdition implements ReportProgram {
                     public byte[] calculate(ReportInput input) throws IOException {
+                        if (%s) throw new AssertionError("Saved statistics must be reused");
                         var facts = new StringJoiner(",");
                         input.readEvents(event -> {
                             if (!event.type().equals("test.fact")) return;
@@ -483,7 +571,7 @@ public class ReportResourcesTest {
                         return List.of();
                     }
                 }
-                """);
+                """.formatted(renderOnly));
         var api = dev.gaboron.echo.reportapi.ReportProgram.class;
         var kotlin = Path.of(api.getProtectionDomain().getCodeSource().getLocation().toURI());
         var javaClasses = Path.of(dev.gaboron.echo.reportapi.ReportInput.class.getProtectionDomain().getCodeSource()
