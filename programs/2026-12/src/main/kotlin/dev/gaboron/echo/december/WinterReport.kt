@@ -9,6 +9,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.time.Instant
 import java.time.ZoneId
+import java.util.function.Consumer
 
 class WinterReport : ReportArtworkProgram {
     override fun calculate(input: ReportInput): ByteArray = collectListening(input).encode()
@@ -132,7 +133,7 @@ internal fun collectListening(input: ReportInput): WinterListening {
     val details = mutableMapOf<String, TrackDetails>()
     val artistIds = mutableMapOf<String, String>()
     val intervals = mutableSetOf<String>()
-    input.readStatisticsEvents({ event ->
+    val collect = Consumer<ReportEvent> { event ->
         val id = event.resource()
         when (event.type()) {
             "track.audio_file" -> if (id != null && event.utcMillis() < until) {
@@ -155,8 +156,8 @@ internal fun collectListening(input: ReportInput): WinterListening {
                 event.data()["albumArtistsRaw"]?.takeIf(String::isNotBlank)?.let { track.albumArtist = it.trim().take(500) }
             }
             "play.interval" -> {
-                val start = event.intervalStart() ?: return@readStatisticsEvents
-                if (event.utcMillis() < from || start >= until || !intervals.add(event.id())) return@readStatisticsEvents
+                val start = event.intervalStart() ?: return@Consumer
+                if (event.utcMillis() < from || start >= until || !intervals.add(event.id())) return@Consumer
                 val credited = event.credit(from, until, zone, days, hours, start)
                 if (id != null && credited > 0) {
                     val track = tracks.getOrPut(id, ::TrackListening)
@@ -165,7 +166,12 @@ internal fun collectListening(input: ReportInput): WinterListening {
                 }
             }
         }
-    }, { })
+    }
+    if (ReportInput::class.java.methods.any { it.name == "readStatisticsEvents" }) {
+        input.readStatisticsEvents(collect) { }
+    } else {
+        input.readEvents(collect) { }
+    }
 
     val artistTimes = mutableMapOf<String, Long>()
     val artistTracks = mutableMapOf<String, MutableList<String>>()
