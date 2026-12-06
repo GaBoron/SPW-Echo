@@ -48,7 +48,7 @@ Echo 不上传听歌历史或个人报告，不需要账号。报告资源通过
 
 ## 开发与构建
 
-使用 JDK 25，在 Git Bash 中运行 `./gradlew plugin cliJar`。在 SPW 创意工坊本地导入 `build/libs/spw-echo-0.2.0.spmod` 并启用。
+使用 JDK 25，在 Git Bash 中运行 `./gradlew plugin cliJar`。在 SPW 创意工坊本地导入 `build/libs/spw-echo-0.2.1.spmod` 并启用。
 
 报告设计与发行资源独立维护在 [reports 分支](https://github.com/GaBoron/SPW-Echo/tree/reports)，使用 Echo Studio 预览和验证，无需重新构建正式插件。
 
@@ -59,7 +59,7 @@ Echo 不上传听歌历史或个人报告，不需要账号。报告资源通过
 Windows 默认数据目录是 `%LOCALAPPDATA%\SPW Echo`，周记录保存在其中的 `history` 文件夹。命令行也支持通过 `--data DIRECTORY` 指定其他数据目录，例如用于检查备份。以北京时间 2026 年 12 月为例，起止时间换算成 UTC 后可导出原始事件。
 
 ```bash
-java -jar build/libs/spw-echo-cli-0.2.0.jar export 2026-11-30T16:00:00Z 2026-12-31T16:00:00Z december.ndjson
+java -jar build/libs/spw-echo-cli-0.2.1.jar export 2026-11-30T16:00:00Z 2026-12-31T16:00:00Z december.ndjson
 ```
 
 | 命令 | 用途 |

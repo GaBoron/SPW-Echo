@@ -45,7 +45,7 @@ JSON 导出另给出 `schema=1` 和 `id=session + ":" + sequence`。字段值统
 
 ```text
 python tools/read_echo.py "history/2026-11-30.echo"
-java -jar spw-echo-cli-0.2.0.jar query 2026-12-01T00:00:00Z 2027-01-01T00:00:00Z
+java -jar spw-echo-cli-0.2.1.jar query 2026-12-01T00:00:00Z 2027-01-01T00:00:00Z
 ```
 
 CLI 按 UTC、会话、序号排序并去重。查询窗口为左闭右开，与窗口重叠的区间也会完整返回，调用方按所需口径裁边。解释进度、队列或曲库变化时，应读取覆盖变更之前的基线。
