@@ -11,6 +11,13 @@ version = "0.1.0"
 java { toolchain { languageVersion.set(JavaLanguageVersion.of(25)) } }
 kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_25) }
 
+val embeddedPluginLibraries = configurations.create("embeddedPluginLibraries") {
+    isCanBeConsumed = false
+    attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+}
+configurations.compileOnly { extendsFrom(embeddedPluginLibraries) }
+configurations.testImplementation { extendsFrom(embeddedPluginLibraries) }
+
 dependencies {
     compileOnly("org.jetbrains.compose.desktop:desktop:1.13.0-rc01")
     compileOnly("org.jetbrains.compose.components:components-resources-desktop:1.12.2") { isTransitive = false }
@@ -18,8 +25,8 @@ dependencies {
     compileOnly("com.github.Moriafly.spw-workshop-api:spw-workshop-api:0.1.0-dev24") { isTransitive = false }
     compileOnly("org.pf4j:pf4j:3.12.0")
     compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.4.20")
-    implementation("com.google.code.gson:gson:2.14.0")
-    implementation("org.xerial:sqlite-jdbc:3.53.1.0")
+    add(embeddedPluginLibraries.name, "com.google.code.gson:gson:2.14.0")
+    add(embeddedPluginLibraries.name, "org.xerial:sqlite-jdbc:3.53.1.0")
     testImplementation("junit:junit:4.13.2")
 }
 configurations.runtimeClasspath { exclude(group = "org.jetbrains.kotlin") }
@@ -50,6 +57,12 @@ spmod {
 
 tasks.named<Zip>("plugin") {
     archiveFileName.set("spw-echo-${project.version}.spmod")
+    // An open dependency JAR can prevent SPW from moving the old installation on Windows.
+    into("classes") {
+        from(embeddedPluginLibraries.elements.map { libraries -> libraries.map { zipTree(it.asFile) } })
+        exclude("META-INF/MANIFEST.MF", "META-INF/versions/**", "module-info.class",
+            "org/sqlite/SQLiteJDBCLoader\$VersionHolder.class")
+    }
     from("PRIVACY.md", "README.md")
     into("docs") {
         from("docs/backend.md", "docs/report-editions.md", "docs/echo-format.md", "docs/echo-events.md")
@@ -74,7 +87,7 @@ tasks.register<Jar>("cliJar") {
     archiveBaseName.set("spw-echo-cli")
     from(sourceSets.main.get().output)
     exclude("**/EchoPlugin*.class", "**/EchoExtension.class", "**/Native*Capture*.class",
-        "**/sidebar/**", "**/reports/**", "**/reportapi/**", "META-INF/extensions.idx")
+        "**/sidebar/**", "**/reports/**", "**/reportapi/**", "org/sqlite/**", "META-INF/extensions.idx")
     manifest.attributes["Main-Class"] = "dev.gaboron.echo.EchoCli"
 }
 

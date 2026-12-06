@@ -36,3 +36,5 @@ Echo 按发行索引校验 ZIP，再加载其中的程序。JAR 不应声明额�
 ## 本地开发包
 
 `./gradlew pluginUnlocked` 将全解锁预览包写入 `build/development`。正式发行使用 `./gradlew plugin` 输出至 `build/libs` 的普通包。
+
+切换已安装的本地 Echo 时，在该模组条目中选择更新并打开对应的 `.spmod`。如果 Windows 提示无法把旧安装移到 `previous`，请完全退出 SPW，把 `workshop/plugins` 中的旧 Echo 包和同名解包目录移到备份位置，再启动 SPW 导入新包。Echo 的收听历史和收藏位于独立的 `%LOCALAPPDATA%\SPW Echo` 数据目录。
