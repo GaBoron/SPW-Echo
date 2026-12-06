@@ -57,9 +57,26 @@ spmod {
 
 tasks.named<Zip>("plugin") {
     archiveFileName.set("spw-echo-${project.version}.spmod")
+    // Host history import uses SQLite only on Windows. Keep the two 64-bit DLLs.
+    val sqliteNative = "org/sqlite/native/"
+    val windowsSqliteLibraries = listOf(
+        "${sqliteNative}Windows/x86_64/sqlitejdbc.dll",
+        "${sqliteNative}Windows/aarch64/sqlitejdbc.dll"
+    )
     // An open dependency JAR can prevent SPW from moving the old installation on Windows.
     into("classes") {
-        from(embeddedPluginLibraries.elements.map { libraries -> libraries.map { zipTree(it.asFile) } })
+        from(embeddedPluginLibraries.elements.map { libraries ->
+            libraries.map { library ->
+                zipTree(library.asFile).matching {
+                    exclude { entry ->
+                        val path = entry.path
+                        path.startsWith(sqliteNative) && windowsSqliteLibraries.none { dll ->
+                            dll == path || dll.startsWith("$path/")
+                        }
+                    }
+                }
+            }
+        })
         exclude("META-INF/MANIFEST.MF", "META-INF/versions/**", "module-info.class",
             "org/sqlite/SQLiteJDBCLoader\$VersionHolder.class")
     }
