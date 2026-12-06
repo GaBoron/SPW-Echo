@@ -17,7 +17,7 @@ require(plugin.resolve("src/main/java/dev/gaboron/echo/ReportHistory.java").isFi
     "Point -PechoPluginDir at a plugin checkout with the Echo report SDK and report renderer."
 }
 val hostJava = listOf(
-    "CoverTier", "EchoEvent", "HostObservation", "ListeningReport", "PlaybackRecorder", "ReportAssets",
+    "CoverTier", "EchoCache", "EchoEvent", "HostObservation", "ListeningReport", "PlaybackRecorder", "ReportAssets",
     "ReportDownloads", "ReportEdition", "ReportHistory", "ReportModule", "ReportRelease", "ReportResources", "Track", "WeekStore"
 ).map { "dev/gaboron/echo/$it.java" }
 sourceSets.main {

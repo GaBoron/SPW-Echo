@@ -114,10 +114,12 @@ private class TrackListening(var millis: Long = 0, val plays: MutableSet<String>
 private class TrackDetails {
     var title = ""
     var artists = emptyList<String>()
+    var hostArtists = emptyList<String>()
     var album = ""
     var albumArtist = ""
 
-    val albumCredit: String get() = albumArtist.ifBlank { artists.joinToString("/") }
+    val performingArtists: List<String> get() = hostArtists.ifEmpty { artists }
+    val albumCredit: String get() = albumArtist.ifBlank { performingArtists.joinToString("/") }
 }
 
 internal fun collectListening(input: ReportInput): WinterListening {
@@ -130,7 +132,7 @@ internal fun collectListening(input: ReportInput): WinterListening {
     val details = mutableMapOf<String, TrackDetails>()
     val artistIds = mutableMapOf<String, String>()
     val intervals = mutableSetOf<String>()
-    input.readEvents({ event ->
+    input.readStatisticsEvents({ event ->
         val id = event.resource()
         when (event.type()) {
             "track.audio_file" -> if (id != null && event.utcMillis() < until) {
@@ -145,12 +147,16 @@ internal fun collectListening(input: ReportInput): WinterListening {
                     // SPW joins its individual track artist entries with a slash.
                     track.artists = credit.split('/').map { it.trim().take(500) }.filter(String::isNotBlank).distinct()
                 }
+                event.data()["performingArtists"]?.let { credit ->
+                    track.hostArtists = credit.lineSequence().map { it.trim().take(500) }
+                        .filter(String::isNotBlank).distinct().toList()
+                }
                 event.data()["album"]?.takeIf(String::isNotBlank)?.let { track.album = it.trim().take(500) }
                 event.data()["albumArtistsRaw"]?.takeIf(String::isNotBlank)?.let { track.albumArtist = it.trim().take(500) }
             }
             "play.interval" -> {
-                val start = event.intervalStart() ?: return@readEvents
-                if (event.utcMillis() < from || start >= until || !intervals.add(event.id())) return@readEvents
+                val start = event.intervalStart() ?: return@readStatisticsEvents
+                if (event.utcMillis() < from || start >= until || !intervals.add(event.id())) return@readStatisticsEvents
                 val credited = event.credit(from, until, zone, days, hours, start)
                 if (id != null && credited > 0) {
                     val track = tracks.getOrPut(id, ::TrackListening)
@@ -168,7 +174,7 @@ internal fun collectListening(input: ReportInput): WinterListening {
         .thenByDescending { it.value.plays.size }.thenBy { it.key })
     for ((id, totals) in rankedSongs) {
         val track = details[id] ?: continue
-        for (artist in track.artists) {
+        for (artist in track.performingArtists) {
             artistTimes.merge(artist, totals.millis, Long::plus)
             artistTracks.getOrPut(artist) { mutableListOf() }.add(id)
         }
@@ -178,7 +184,7 @@ internal fun collectListening(input: ReportInput): WinterListening {
     val songs = leaders.map { (id, totals) ->
         val track = details[id]
         RankedSong(track?.title.orEmpty().ifBlank { "未命名曲目" },
-            track?.artists.orEmpty().joinToString("、").take(500).ifBlank { "未知艺人" },
+            track?.performingArtists.orEmpty().joinToString("、").take(500).ifBlank { "未知艺人" },
             totals.millis, totals.plays.size)
     }
     val artists = artistTimes.entries.sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
@@ -196,7 +202,7 @@ internal fun collectListening(input: ReportInput): WinterListening {
     val portraits = artists.map { artist ->
         val credits = artistTracks.getValue(artist.name)
         // A single file tag cannot identify which member of a collaboration it describes.
-        val ids = credits.filter { details.getValue(it).artists.size == 1 }.mapNotNull(artistIds::get).distinct()
+        val ids = credits.filter { details.getValue(it).performingArtists.size == 1 }.mapNotNull(artistIds::get).distinct()
         val recording = if (ids.size > 1) "" else credits.firstNotNullOfOrNull {
             details.getValue(it).title.takeIf(String::isNotBlank)
         }.orEmpty()
