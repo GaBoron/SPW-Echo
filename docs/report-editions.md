@@ -24,7 +24,7 @@
 
 ## 编写报告
 
-运行 `./gradlew reportSdkJar` 生成 `build/libs/spw-echo-report-sdk-0.1.0.jar`。在 `reports` 分支的 `example/` 可以编译最小示例，具体命令见该分支的 README。
+运行 `./gradlew reportSdkJar` 生成 `build/libs/spw-echo-report-sdk-0.2.0.jar`。在 `reports` 分支的 `example/` 可以编译最小示例，具体命令见该分支的 README。
 
 1. 用 Kotlin 或 Java 实现 `dev.gaboron.echo.reportapi.ReportProgram`。通过标准 Java 服务发现注册一个公开、具有无参构造器的实现类。在 JAR 中放置 `META-INF/services/dev.gaboron.echo.reportapi.ReportProgram`，文件内容为实现类全名。用当前插件兼容的 Kotlin、Compose 和 JVM 版本编译，宿主依赖使用编译时引用。
 2. 在 `calculate(ReportInput)` 中调用 `readStatisticsEvents` 读取用于时长、收听次数和排名的事件。Echo 优先使用能对应的宿主收听总时长，缺少宿主记录时使用自己的播放区间。宿主时长按开始时间归入日期与小时。播放轨迹、命令和原始事件由 `readEvents` 提供。事件字段见 [事件定义](echo-events.md)，时间、编号和存储语义见 [文件规范](echo-format.md)。

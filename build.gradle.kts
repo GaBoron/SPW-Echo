@@ -7,7 +7,7 @@ plugins {
     id("com.xuncorp.spw.workshop") version "0.1.0-dev24"
 }
 
-version = "0.1.0"
+version = "0.2.0"
 java { toolchain { languageVersion.set(JavaLanguageVersion.of(25)) } }
 kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_25) }
 
