@@ -41,11 +41,11 @@ JSON 导出另给出 `schema=1` 和 `id=session + ":" + sequence`。字段值统
 
 ## 读取示例
 
-跨平台参考读取器只依赖 Python 标准库。它按文件中的记录顺序输出 NDJSON，损坏信息走标准错误，存在损坏时返回非零退出码。[参考读取器](../tools/read_echo.py)
+跨平台参考读取器只依赖 Python 标准库。它按文件中的记录顺序输出 NDJSON，损坏信息走标准错误，存在损坏时返回非零退出码。运行 CLI 示例时，将 `x.y.z` 替换为实际版本号。[参考读取器](../tools/read_echo.py)
 
 ```text
 python tools/read_echo.py "history/2026-11-30.echo"
-java -jar spw-echo-cli-0.2.1.jar query 2026-12-01T00:00:00Z 2027-01-01T00:00:00Z
+java -jar spw-echo-cli-x.y.z.jar query 2026-12-01T00:00:00Z 2027-01-01T00:00:00Z
 ```
 
 CLI 按 UTC、会话、序号排序并去重。查询窗口为左闭右开，与窗口重叠的区间也会完整返回，调用方按所需口径裁边。解释进度、队列或曲库变化时，应读取覆盖变更之前的基线。
