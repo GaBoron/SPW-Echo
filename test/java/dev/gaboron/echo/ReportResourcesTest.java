@@ -39,6 +39,61 @@ public class ReportResourcesTest {
     private static final Instant BOUNDARY = Instant.parse("2026-12-31T16:00:00Z");
     private static final Clock CLOCK = Clock.fixed(BOUNDARY.plusSeconds(15), ZONE);
 
+    @Test public void historicalHostListeningAppearsInPreviewWithoutCreatingACollection() throws Exception {
+        var root = root();
+        var store = new WeekStore(root, ZONE);
+        store.initialize();
+        long start = BOUNDARY.minus(Duration.ofHours(26)).toEpochMilli();
+        var time = new Moment(start, 0, ZONE.getId(), 8 * 3_600);
+        long duration = Duration.ofHours(20).toMillis();
+        store.append(List.of(new EchoEvent(time, "host-listen", 1, HostListeningCapture.BACKFILL, "spw.listen",
+                null, "spw:track", "one-listen", Map.of("elapsedMs", Long.toString(duration)), null, null)));
+        var bytes = bundle("封面");
+        var release = release("v1", bytes);
+        ReportResources.Source source = (name, limit) -> name.equals("index.tsv") ? index(release) : bytes;
+        var preview = new ReportService(root, CLOCK, new ReportResources(root, source),
+                id -> CompletableFuture.completedFuture(null), () -> "local", true);
+        try {
+            preview.start(ZONE);
+            await(() -> preview.collection().previews().size() == 1);
+            var statistics = preview.requestPreview(preview.collection().previews().getFirst()).get(5, TimeUnit.SECONDS).statistics();
+            assertEquals(duration, statistics.listeningMs());
+            assertEquals(1, statistics.tracksHeard());
+            assertEquals(CoverTier.NONE, statistics.coverTier());
+        } finally {
+            preview.close();
+        }
+        var standard = new ReportService(root, CLOCK, new ReportResources(root, source));
+        try {
+            standard.start(ZONE);
+            await(() -> standard.due(CLOCK.millis()));
+            standard.prepare(store, CLOCK.millis());
+            await(() -> Files.isRegularFile(root.resolve("reports/2026-12.missed")));
+            assertTrue(standard.collection().reports().isEmpty());
+            assertTrue(standard.collection().unread().isEmpty());
+            assertFalse(Files.exists(root.resolve("reports/2026-12.ready")));
+        } finally {
+            standard.close();
+        }
+    }
+
+    @Test public void movesExistingReportCacheForOfflineReading() throws Exception {
+        var root = root();
+        var bytes = bundle("封面");
+        var release = release("v1", bytes);
+        var legacy = Files.createDirectories(root.resolve("report-resources").resolve(release.id()));
+        Files.write(legacy.resolve(release.version() + "-" + release.sha256() + ".zip"), bytes);
+        var resources = new ReportResources(root, (name, limit) -> { throw new IOException("offline"); });
+        try {
+            var saved = resources.request(release).get(5, TimeUnit.SECONDS);
+            assertNotNull(saved);
+            assertTrue(saved.archive().startsWith(root.toAbsolutePath().resolve("cache/report-resources")));
+            assertFalse(Files.exists(root.resolve("report-resources")));
+        } finally {
+            resources.close();
+        }
+    }
+
     @Test public void unlockedBuildResolvesArtworkForPreviewAndCollectedPages() throws Exception {
         var root = root();
         var store = new WeekStore(root, ZONE);
@@ -64,7 +119,7 @@ public class ReportResourcesTest {
             preview.start(ZONE);
             await(() -> preview.collection().previews().size() == 1);
             preview.requestPreview(preview.collection().previews().getFirst()).get(5, TimeUnit.SECONDS);
-            assertTrue(Files.isDirectory(reports.resolve("preview-artwork").resolve(release.id() + ".artwork")));
+            assertTrue(Files.isDirectory(root.resolve("cache/preview-artwork").resolve(release.id() + ".artwork")));
             assertFalse(Files.exists(reports.resolve(release.id() + ".artwork")));
             assertFalse(Files.exists(reports.resolve(release.id() + ".report")));
         } finally {
@@ -272,7 +327,7 @@ public class ReportResourcesTest {
         try {
             assertRejected(resources, release("v1", valid));
             assertRejected(resources, release("v2", damaged));
-            var directory = root.resolve("report-resources").resolve("2026-12");
+            var directory = root.resolve("cache/report-resources").resolve("2026-12");
             try (var files = Files.list(directory)) {
                 assertFalse(files.anyMatch(file -> file.getFileName().toString().endsWith(".zip")));
             }

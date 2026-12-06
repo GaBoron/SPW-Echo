@@ -77,13 +77,18 @@ public final class EchoCli {
             case "delete-week" -> {
                 var store = new WeekStore(directory);
                 try (var lease = store.lock()) {
-                    var file = store.file(LocalDate.parse(args[1]));
-                    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new IOException("No week file: " + file);
-                    if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH)
-                            || !Desktop.getDesktop().moveToTrash(file.toFile())) {
-                        throw new IOException("Could not move Echo history to Trash: " + file);
+                    var name = store.file(LocalDate.parse(args[1])).getFileName();
+                    var files = store.files().stream().filter(file -> file.getFileName().equals(name)).toList();
+                    if (files.isEmpty()) throw new IOException("No week file: " + name);
+                    if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH)) {
+                        throw new IOException("Could not move Echo history to Trash: " + name);
                     }
-                    System.out.println("Moved to Trash: " + file);
+                    for (var file : files) {
+                        if (!Desktop.getDesktop().moveToTrash(file.toFile())) {
+                            throw new IOException("Could not move Echo history to Trash: " + file);
+                        }
+                        System.out.println("Moved to Trash: " + file);
+                    }
                 }
             }
             default -> throw new AssertionError(command);

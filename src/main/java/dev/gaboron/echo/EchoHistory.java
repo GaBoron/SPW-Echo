@@ -85,6 +85,7 @@ final class EchoHistory {
         };
         if (!valid || subject.equals(target)) throw new IllegalArgumentException("Invalid Echo identity relation");
         try (var lease = store.lock()) {
+            store.initialize();
             return appendMaintenance("identity.link", isResource(subject) ? subject : null, null,
                     Map.of("kind", kind, "subject", subject, "target", target));
         }
@@ -92,6 +93,7 @@ final class EchoHistory {
 
     String revokeIdentity(String eventId) throws IOException {
         try (var lease = store.lock()) {
+            store.initialize();
             var found = scan(event -> event.id().equals(eventId) && event.type().equals("identity.link"));
             requireComplete(found);
             if (found.events().isEmpty()) throw new IllegalArgumentException("Unknown identity relation " + eventId);

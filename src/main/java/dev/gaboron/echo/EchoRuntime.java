@@ -53,6 +53,7 @@ final class EchoRuntime {
         CompletionStage<List<Track>> library();
         CompletionStage<String> artwork(String id);
         default CompletionStage<byte[]> coverBytes(String id) { return CompletableFuture.completedFuture(null); }
+        default HostListeningCapture.Reader listeningHistory() { return null; }
         default HostObservation.Sample observation() { return null; }
         default HostObservation audio(String resource) { return null; }
         default CompletionStage<List<HostObservation>> libraryObservations() {
@@ -163,8 +164,9 @@ final class EchoRuntime {
             try (var lease = store.lock()) {
                 store.initialize();
                 reports.start(store.calendarZone);
-                try {
-                    record(store);
+                var reader = host == null ? null : host.listeningHistory();
+                try (var listens = reader == null ? null : new HostListeningCapture(store, reader)) {
+                    record(store, listens);
                 } finally {
                     reports.close();
                 }
@@ -186,7 +188,7 @@ final class EchoRuntime {
         }
     }
 
-    private void record(WeekStore store) throws IOException {
+    private void record(WeekStore store, HostListeningCapture listens) throws IOException {
         var pending = new ArrayList<EchoEvent>(WeekStore.BATCH_SIZE);
         var recorder = new PlaybackRecorder(store, event -> {
             pending.add(event);
@@ -218,6 +220,7 @@ final class EchoRuntime {
                 "supplement", "capability_signals_and_separate_queue"));
         flush(store, pending);
         status = enabled ? CaptureStatus.RECORDING : CaptureStatus.PAUSED;
+        if (enabled && listens != null) listens.enable(started);
         if (enabled && !closing) initializePlayback();
         long checkAt = started.nanos();
         long flushAt = started.nanos();
@@ -254,7 +257,8 @@ final class EchoRuntime {
                 recorder.tick(now);
             }
             if (input == null || inputs.size() < 32) drainExtra(journal, recorder, now);
-            if (!closing && reports.due(now.utc())) {
+            if (enabled && !closing && listens != null) listens.poll(Moment.now());
+            if (!closing && reports.due(now.utc()) && (listens == null || listens.readyForReports(System.nanoTime()))) {
                 recorder.checkpointForReport(now);
                 flush(store, pending);
                 reports.prepare(store, now.utc());
@@ -280,15 +284,19 @@ final class EchoRuntime {
                     }
                     if (lost > 0) recorder.loss(now, lost);
                     recorder.coverage(now, requested);
+                    if (listens != null) flush(store, pending);
                     journal.reset();
                     enabled = requested;
                     status = enabled ? CaptureStatus.RECORDING : CaptureStatus.PAUSED;
                     if (enabled) {
+                        if (listens != null) listens.enable(now);
                         initializePlayback();
                         libraryBaseline = null;
                         librarySnapshot = null;
                         libraryAt = clock;
                         telemetryAt = clock;
+                    } else if (listens != null) {
+                        listens.disable();
                     }
                 }
             }

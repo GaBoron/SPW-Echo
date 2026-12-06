@@ -1,6 +1,6 @@
 # .echo 文件格式 v1
 
-Echo 按首次运行时保存的 `calendar-zone` 分周。文件名是该时区中周一的日期，如 `2026-11-30.echo`。一个区间写入末端观测所在周，仍保留跨日、跨周的起点。文件从第一个批次开始，可追加多个批次。
+Echo 按首次运行时保存的 `calendar-zone` 分周。周文件集中在数据目录的 `history` 文件夹，文件名是该时区中周一的日期，如 `2026-11-30.echo`。旧版散置在数据目录的周文件会在更新后迁入 `history`，遇到同名文件时原文件会保存在 `history/legacy`。一个区间写入末端观测所在周，仍保留跨日、跨周的起点。文件从第一个批次开始，可追加多个批次。
 
 ## 批次信封
 
@@ -44,7 +44,7 @@ JSON 导出另给出 `schema=1` 和 `id=session + ":" + sequence`。字段值统
 跨平台参考读取器只依赖 Python 标准库。它按文件中的记录顺序输出 NDJSON，损坏信息走标准错误，存在损坏时返回非零退出码。[参考读取器](../tools/read_echo.py)
 
 ```text
-python tools/read_echo.py "2026-11-30.echo"
+python tools/read_echo.py "history/2026-11-30.echo"
 java -jar spw-echo-cli-0.1.0.jar query 2026-12-01T00:00:00Z 2027-01-01T00:00:00Z
 ```
 

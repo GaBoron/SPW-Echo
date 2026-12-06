@@ -74,6 +74,13 @@ public final class EchoPlugin extends SpwPlugin {
                 @Override public CompletionStage<byte[]> coverBytes(String id) {
                     return WorkshopApi.library().getCoverById(id).thenApplyAsync(ReportImageCodec::standardImage);
                 }
+
+                @Override public HostListeningCapture.Reader listeningHistory() {
+                    var database = SpwListeningHistory.windowsDatabase();
+                    if (database == null) return null;
+                    return (from, until) -> WorkshopApi.manager().isPermissionGranted(PluginPermission.LIBRARY_READ)
+                            ? SpwListeningHistory.read(database, from, until) : null;
+                }
             }, reportSetting("report_portrait_source", "netease", "local"),
                     reportSetting("report_resource_mirror", "", ""));
             nativePlayback = new NativePlaybackCapture(context.getSpwVersion(), runtime);

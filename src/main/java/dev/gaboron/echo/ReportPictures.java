@@ -41,7 +41,8 @@ final class ReportPictures {
     }
 
     ReportArtwork forPreview(String period) {
-        return forFolder(root.resolve("reports").resolve("preview-artwork").resolve(period + ".artwork"));
+        var preview = EchoCache.directory(root, "preview-artwork", root.resolve("reports").resolve("preview-artwork"));
+        return forFolder(preview.resolve(period + ".artwork"));
     }
 
     private ReportArtwork forFolder(Path folder) {

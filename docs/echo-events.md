@@ -10,6 +10,7 @@
 | `spw.snapshot`、`spw.library` | 公开接口返回的当前状态或曲库快照。比较只约束两次成功观测之间的变化。 |
 | `spw.internal`、`spw.internal.queue`、`spw.internal.library` | SPW 1.20.0 的内部方法、状态流或曲库记录。状态和队列约每 2 秒取样，命令是宿主的请求入口，含 `phase=requested` 时需要另找结果证据。 |
 | `spw.file_header_tags` | 由宿主带的本地音频标签读取器返回。图像、音频数据和未列出的自由文本标签不进入事件。 |
+| `spw.listen` | 从宿主收听历史只读取得的记录。时间为宿主记录的收听起点。 |
 | `echo`、`echo.supplement`、`echo.maintenance`、`echo.identity_pending` | Echo 产生的区间、维护、覆盖状态与身份等待记录。由证据得到的区间保留原因和精度。 |
 
 旧版、新版或不同权限下的记录可以混读。先检查采集覆盖和对应能力，再解释没有事件的周期。曲目用 `spw:` 资源标识引用，异常形态的宿主 ID 使用 `spw-digest:` 指纹，无宿主 ID 时可用 `local:` 路径指纹。歌单资源以 `playlist:` 引用，后接宿主歌单标识的 SHA‑256。它们用于本地关联。
@@ -26,6 +27,7 @@
 | `play.position_anchor` | `positionMs`、`reason`、`playerState`、`isPlayingSignal`。单个位置样本用于确认观察点。 |
 | `play.interval`、`play.stationary` | `fromPositionMs`、`toPositionMs`、`fromMonotonicNs`、`elapsedMs`、`reason`、`precision`、`sampleDeltasMs`。分别表示位置支持的播放与连续位置停滞。 |
 | `play.activity` | `elapsedMs`、`fromMonotonicNs`、`reason`、`precision=player_state_only`，记录播放器状态支持的活动窗口。 |
+| `listen.host`、`listen.host_backfill` | `elapsedMs` 为宿主保存的总时长。`related` 是宿主记录标识指纹，可关联同一条宿主记录的更新。附带可用的曲目元数据，`performingArtists` 每行一位表演艺人。补录类型用于首次启用前和关闭期间的历史。宿主记录不含曲中位置、暂停轨迹或结束原因。 |
 | `lyrics.media_observed`、`lyrics.native_fallback_requested` | 加载相关信号和可用的曲目资源。 |
 | `lyrics.timeline` | `lines`、`wordTiming`、`translationPresent`。空时间轴可以来自尚未完成加载等多种情况。 |
 | `player.command`、`player.source_context` | `operation`、`phase`，可有 `index`、`startPlaying`、`surface`。包括前后切换、播放、暂停、停止、选择队列行和上下文菜单开始播放请求。 |

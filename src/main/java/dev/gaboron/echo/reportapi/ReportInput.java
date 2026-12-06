@@ -17,4 +17,12 @@ public interface ReportInput {
      * Both callbacks run synchronously. This method can be called more than once during calculation.
      */
     void readEvents(Consumer<ReportEvent> events, Consumer<ReportDamage> damage) throws IOException;
+
+    /**
+     * Reads report statistics evidence with host listening totals where available. Host totals are attributed
+     * to their start time. Use {@link #readEvents} for position, playback commands and other raw evidence.
+     */
+    default void readStatisticsEvents(Consumer<ReportEvent> events, Consumer<ReportDamage> damage) throws IOException {
+        ReportListening.read(this, events, damage);
+    }
 }

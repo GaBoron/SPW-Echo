@@ -12,7 +12,8 @@ record Recovery(boolean empty, List<WeekStore.Damage> damage, List<EchoEvent> in
         // A session writes a durable open record before accepting playback, and heartbeats while enabled.
         for (var path : paths.subList(Math.max(0, paths.size() - 2), paths.size())) {
             WeekStore.read(path, event -> {
-                if (event.importBatch() != null || event.source().equals("echo.maintenance")) return;
+                if (event.importBatch() != null || event.source().equals("echo.maintenance")
+                        || event.type().equals(HostListeningCapture.LIVE) || event.type().equals(HostListeningCapture.BACKFILL)) return;
                 switch (event.type()) {
                     case "session.close" -> closed.add(event.session());
                     case "capture.interrupted" -> closed.add(event.related());

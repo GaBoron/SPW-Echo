@@ -69,7 +69,8 @@ public final class ReportResources {
     }
 
     ReportResources(Path root, Supplier<List<Source>> sources, Predicate<Path> recycle) {
-        directory = root.toAbsolutePath().normalize().resolve("report-resources");
+        var data = root.toAbsolutePath().normalize();
+        directory = EchoCache.directory(data, "report-resources", data.resolve("report-resources"));
         this.sources = sources;
         this.recycle = recycle;
     }

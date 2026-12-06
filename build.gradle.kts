@@ -19,6 +19,7 @@ dependencies {
     compileOnly("org.pf4j:pf4j:3.12.0")
     compileOnly("org.jetbrains.kotlin:kotlin-stdlib:2.4.20")
     implementation("com.google.code.gson:gson:2.14.0")
+    implementation("org.xerial:sqlite-jdbc:3.53.1.0")
     testImplementation("junit:junit:4.13.2")
 }
 configurations.runtimeClasspath { exclude(group = "org.jetbrains.kotlin") }
@@ -58,10 +59,10 @@ tasks.named<Zip>("plugin") {
 
 val standardPlugin = tasks.named<Zip>("plugin")
 tasks.register<Zip>("pluginUnlocked") {
-    group = "build"
-    description = "Build Echo with all report editions available for preview"
+    group = "development"
+    description = "Build a local development package with all report editions available for preview"
     dependsOn(standardPlugin)
-    destinationDirectory.set(standardPlugin.flatMap { it.destinationDirectory })
+    destinationDirectory.set(layout.buildDirectory.dir("development"))
     archiveFileName.set("spw-echo-${project.version}-unlocked.spmod")
     from(standardPlugin.flatMap { it.archiveFile }.map { zipTree(it.asFile) })
     from("src/unlockedPreview/resources") { into("classes") }

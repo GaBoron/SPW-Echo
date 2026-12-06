@@ -7,7 +7,6 @@ import dev.gaboron.echo.reportapi.ReportPage;
 import dev.gaboron.echo.reportapi.ReportProgram;
 
 import java.io.IOException;
-import java.io.InterruptedIOException;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
@@ -141,13 +140,13 @@ public final class ReportService {
             var period = ReportEdition.create(edition.id(), "", edition.release());
             var history = scan(period, store, editionFiles(period, store, files));
             var now = clock.instant();
-            var statistics = history.stats().finish(now, history.damage());
+            var statistics = history.stats().finish(now, history.damage(), history.tier());
             if (statistics == null) {
                 statistics = new ListeningReport(period.id(), period.start(), period.end(), zone, now,
                         0, 0, 0, 0, 0, history.damage(), CoverTier.NONE, edition.release());
             }
             if (program == null) return new PreviewBody(statistics, assets, List.of());
-            var result = program.calculate(ReportHistory.capture(files).input(statistics, root));
+            var result = program.calculate(ReportHistory.capture(files, root).input(statistics, root));
             var artwork = pictures.forPreview(edition.id());
             return new PreviewBody(statistics, assets, pages(program, statistics.withResult(result), artwork));
         } catch (IOException failure) {
@@ -522,8 +521,8 @@ public final class ReportService {
                 finish(id);
                 return;
             }
-            var ready = new Saved(history.stats().finish(clock.instant(), history.damage()),
-                    ReportHistory.capture(files));
+            var ready = new Saved(history.stats().finish(clock.instant(), history.damage(), history.tier()),
+                    ReportHistory.capture(files, root));
             save(ready, READY_SUFFIX);
             settled.put(id, ready);
             progress.remove(id);
@@ -623,23 +622,22 @@ public final class ReportService {
         }).toList();
     }
 
-    private record History(ReportStatistics stats, int damage) {
-        CoverTier tier() {
-            return stats.coverTier();
-        }
-    }
+    private record History(ReportStatistics stats, int damage, CoverTier tier) {}
 
     private static History scan(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files) throws IOException {
+        var eligibility = new ReportStatistics(edition, store.calendarZone);
         var stats = new ReportStatistics(edition, store.calendarZone);
         var seen = new HashSet<String>();
         int[] damage = {0};
-        for (var file : files) {
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-            WeekStore.read(file, event -> {
-                if (event.type().startsWith("play.") && seen.add(event.id())) stats.accept(event);
-            }, ignored -> damage[0]++);
-        }
-        return new History(stats, damage[0]);
+        var input = ReportHistory.capture(files, store.root).input(edition, store.calendarZone, store.root);
+        input.readEvents(event -> {
+            if (event.type().equals("play.interval") && seen.add(event.id())) eligibility.accept(event);
+        }, ignored -> {});
+        seen.clear();
+        input.readStatisticsEvents(event -> {
+            if (event.type().startsWith("play.") && seen.add(event.id())) stats.accept(event);
+        }, ignored -> damage[0]++);
+        return new History(stats, damage[0], eligibility.coverTier());
     }
 
     private void markMissed(String id) throws IOException {

@@ -13,19 +13,19 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
-/** Stores only weekly filenames and byte boundaries so delayed downloads can use the original history. */
+/** Stores relative weekly paths and byte boundaries so delayed downloads can use the original history. */
 record ReportHistory(List<Prefix> files) {
     private record Prefix(String name, long size) {
         Prefix {
-            if (!name.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}\\.echo") || size < 0) {
+            if (!name.matches("(?:history/(?:legacy/)?)?[0-9]{4}-[0-9]{2}-[0-9]{2}\\.echo") || size < 0) {
                 throw new IllegalArgumentException("Invalid Echo report history prefix");
             }
         }
     }
 
-    static ReportHistory capture(List<WeekStore.CommittedFile> files) {
+    static ReportHistory capture(List<WeekStore.CommittedFile> files, Path root) {
         return new ReportHistory(files.stream()
-                .map(file -> new Prefix(file.path().getFileName().toString(), file.size())).toList());
+                .map(file -> new Prefix(root.relativize(file.path()).toString().replace('\\', '/'), file.size())).toList());
     }
 
     static ReportHistory decode(String value) {
@@ -45,17 +45,24 @@ record ReportHistory(List<Prefix> files) {
         return new Input(report.id(), report.start(), report.end(), report.calendarZone(), root, files);
     }
 
+    ReportInput input(ReportEdition edition, ZoneId zone, Path root) {
+        return new Input(edition.id(), edition.start(), edition.end(), zone, root, files);
+    }
+
+    static ReportEvent decoded(EchoEvent event) {
+        var time = event.time();
+        return new ReportEvent(time.utc(), time.nanos(), time.zone(), time.offset(), event.session(),
+                event.sequence(), event.type(), event.source(), event.play(), event.resource(), event.related(),
+                event.data(), event.intervalStart(), event.importBatch());
+    }
+
     private record Input(String id, LocalDate start, LocalDate end, ZoneId calendarZone,
                          Path root, List<Prefix> files) implements ReportInput {
         @Override public void readEvents(Consumer<ReportEvent> events, Consumer<ReportDamage> damage) throws IOException {
             for (var file : files) {
-                var committed = new WeekStore.CommittedFile(root.resolve(file.name()), file.size());
-                WeekStore.read(committed, event -> {
-                    var time = event.time();
-                    events.accept(new ReportEvent(time.utc(), time.nanos(), time.zone(), time.offset(), event.session(),
-                            event.sequence(), event.type(), event.source(), event.play(), event.resource(), event.related(),
-                            event.data(), event.intervalStart(), event.importBatch()));
-                }, error -> damage.accept(new ReportDamage(file.name(), error.offset(), error.reason())));
+                var committed = new WeekStore.CommittedFile(WeekStore.snapshotFile(root, file.name()), file.size());
+                WeekStore.read(committed, event -> events.accept(decoded(event)),
+                        error -> damage.accept(new ReportDamage(file.name(), error.offset(), error.reason())));
             }
         }
     }

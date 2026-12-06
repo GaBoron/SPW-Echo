@@ -21,6 +21,51 @@ public class ReportWorkflowTest {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final Instant NEW_YEAR = Instant.parse("2026-12-31T16:00:00Z");
 
+    @Test public void movesWeeklyFilesAndReopensSnapshotsMadeBeforeTheMove() throws Exception {
+        var store = store();
+        var old = listening(1, -15_000, -10_000);
+        store.append(List.of(old));
+        var grouped = store.files().getFirst();
+        var flat = Files.move(grouped, store.root.resolve(grouped.getFileName()));
+        var frozen = ReportHistory.decode(flat.getFileName() + ":" + Files.size(flat));
+        assertEquals(List.of(old), new EchoHistory(store).query(NEW_YEAR.minusSeconds(60), NEW_YEAR).events());
+
+        try (var lease = store.lock()) {
+            store.initialize();
+        }
+        assertFalse(Files.exists(flat));
+        assertTrue(Files.isRegularFile(grouped));
+        assertEquals(List.of(grouped), store.files());
+        var edition = catalog("2026-12\n").getFirst();
+        var ids = new ArrayList<String>();
+        frozen.input(edition, ZONE, store.root).readEvents(event -> ids.add(event.id()), ignored -> fail("Damaged history"));
+        assertEquals(List.of(old.id()), ids);
+    }
+
+    @Test public void preservesBothWeeklyFilesWhenMigrationFindsAConflict() throws Exception {
+        var store = store();
+        var old = listening(1, -15_000, -10_000);
+        var current = listening(2, -5_000, -4_000);
+        store.append(List.of(old));
+        var grouped = store.files().getFirst();
+        var flat = Files.move(grouped, store.root.resolve(grouped.getFileName()));
+        var frozen = ReportHistory.decode(flat.getFileName() + ":" + Files.size(flat));
+        var separate = store();
+        separate.append(List.of(current));
+        Files.copy(separate.files().getFirst(), grouped);
+        try (var lease = store.lock()) {
+            store.initialize();
+        }
+        assertFalse(Files.exists(flat));
+        assertTrue(Files.isRegularFile(store.root.resolve("history/legacy").resolve(grouped.getFileName())));
+        assertEquals(2, store.files().size());
+        var edition = catalog("2026-12\n").getFirst();
+        var ids = new ArrayList<String>();
+        frozen.input(edition, ZONE, store.root).readEvents(event -> ids.add(event.id()), ignored -> fail("Damaged history"));
+        assertEquals(List.of(old.id()), ids);
+        assertEquals(List.of(old, current), new EchoHistory(store).query(NEW_YEAR.minusSeconds(60), NEW_YEAR).events());
+    }
+
     @Test public void releaseUsesTheSavedCalendarAndMayBeDelayed() throws Exception {
         var editions = catalog("2026-12\n2026\n2026-11\t2027-01-02T09:30\n");
         long settled = NEW_YEAR.toEpochMilli() + PlaybackRecorder.MAX_SAMPLE_GAP;

@@ -1,5 +1,7 @@
 package dev.gaboron.echo;
 
+import dev.gaboron.echo.reportapi.ReportEvent;
+
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -26,7 +28,11 @@ final class ReportStatistics {
     }
 
     void accept(EchoEvent event) {
-        long time = event.time().utc();
+        accept(ReportHistory.decoded(event));
+    }
+
+    void accept(ReportEvent event) {
+        long time = event.utcMillis();
         boolean inPeriod = time >= from && time < until;
         switch (event.type()) {
             case "play.interval" -> interval(event);
@@ -43,10 +49,10 @@ final class ReportStatistics {
         }
     }
 
-    private void interval(EchoEvent event) {
+    private void interval(ReportEvent event) {
         if (event.intervalStart() == null) return;
         long start = event.intervalStart();
-        long end = event.time().utc();
+        long end = event.utcMillis();
         if (end < from || start >= until) return;
         long duration;
         var trajectory = event.data().get("sampleDeltasMs");
@@ -71,7 +77,7 @@ final class ReportStatistics {
         }
     }
 
-    private static long elapsed(EchoEvent event) {
+    private static long elapsed(ReportEvent event) {
         return Long.parseLong(event.data().get("elapsedMs"));
     }
 
@@ -109,8 +115,12 @@ final class ReportStatistics {
     }
 
     ListeningReport finish(Instant generatedAt, int damage) {
+        return finish(generatedAt, damage, coverTier());
+    }
+
+    ListeningReport finish(Instant generatedAt, int damage, CoverTier tier) {
         if (!hasPlayback && playerActivity == 0 && playsStarted == 0) return null;
         return new ListeningReport(edition.id(), edition.start(), edition.end(), zone, generatedAt,
-                listening, playerActivity, playsStarted, activeDays.size(), tracks.size(), damage, coverTier(), null);
+                listening, playerActivity, playsStarted, activeDays.size(), tracks.size(), damage, tier, null);
     }
 }

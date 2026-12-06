@@ -28,6 +28,9 @@ final class WeekStore {
     private static final int MAX_INFLATED = 16 * 1024 * 1024;
     private static final int MAX_TEXT = 1024 * 1024;
     private static final String SUFFIX = ".echo";
+    private static final String HISTORY = "history";
+    private static final String LEGACY = "legacy";
+    private static final System.Logger LOG = System.getLogger(WeekStore.class.getName());
     // The preset dictionary is part of format 1. Each append batch can decompress without earlier files.
     private static final byte[] DICTIONARY = dictionary();
 
@@ -61,6 +64,30 @@ final class WeekStore {
         if (!ZoneId.of(Files.readString(config).strip()).equals(calendarZone)) {
             throw new IOException("Echo calendar-zone changed while opening " + root);
         }
+        migrateWeeklyFiles();
+    }
+
+    private void migrateWeeklyFiles() throws IOException {
+        var history = storageDirectory(root.resolve(HISTORY));
+        for (var old : weeklyFiles(root)) {
+            var target = history.resolve(old.getFileName());
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                target = storageDirectory(history.resolve(LEGACY)).resolve(old.getFileName());
+            }
+            try {
+                Files.move(old, target);
+            } catch (IOException failure) {
+                LOG.log(System.Logger.Level.WARNING, "Could not move Echo week file " + old, failure);
+            }
+        }
+    }
+
+    private static Path storageDirectory(Path directory) throws IOException {
+        Files.createDirectories(directory);
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Echo history directory must be a local directory: " + directory);
+        }
+        return directory;
     }
 
     WriterLease lock() throws IOException {
@@ -91,15 +118,34 @@ final class WeekStore {
 
     Path file(LocalDate monday) {
         if (monday.getDayOfWeek() != DayOfWeek.MONDAY) throw new IllegalArgumentException("Expected a Monday");
-        return root.resolve(monday + SUFFIX);
+        return root.resolve(HISTORY).resolve(monday + SUFFIX);
     }
 
     List<Path> files() throws IOException {
-        try (var paths = Files.list(root)) {
+        var history = root.resolve(HISTORY);
+        var all = new ArrayList<Path>();
+        all.addAll(weeklyFiles(history.resolve(LEGACY)));
+        all.addAll(weeklyFiles(root));
+        all.addAll(weeklyFiles(history));
+        all.sort(Comparator.comparing(Path::getFileName));
+        return List.copyOf(all);
+    }
+
+    private static List<Path> weeklyFiles(Path directory) throws IOException {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        try (var paths = Files.list(directory)) {
             return paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
                     .filter(path -> path.getFileName().toString().matches("\\d{4}-\\d{2}-\\d{2}\\.echo"))
                     .sorted().toList();
         }
+    }
+
+    static Path snapshotFile(Path root, String name) {
+        if (name.contains("/")) return root.resolve(name);
+        var preserved = root.resolve(HISTORY).resolve(LEGACY).resolve(name);
+        if (Files.isRegularFile(preserved, LinkOption.NOFOLLOW_LINKS)) return preserved;
+        var flat = root.resolve(name);
+        return Files.isRegularFile(flat, LinkOption.NOFOLLOW_LINKS) ? flat : root.resolve(HISTORY).resolve(name);
     }
 
     void append(List<EchoEvent> events) throws IOException {
@@ -108,7 +154,11 @@ final class WeekStore {
             weeks.computeIfAbsent(week(event.time().utc()), key -> new ArrayList<>()).add(event);
         }
         for (var group : weeks.entrySet()) {
-            try (var out = FileChannel.open(file(group.getKey()), CREATE, WRITE, APPEND)) {
+            var output = file(group.getKey());
+            var legacy = root.resolve(output.getFileName());
+            if (!Files.exists(output) && Files.isRegularFile(legacy, LinkOption.NOFOLLOW_LINKS)) output = legacy;
+            storageDirectory(output.getParent());
+            try (var out = FileChannel.open(output, CREATE, WRITE, APPEND)) {
                 var batch = group.getValue();
                 for (int i = 0; i < batch.size(); i += BATCH_SIZE) {
                     writeFrame(out, batch.subList(i, Math.min(i + BATCH_SIZE, batch.size())));
