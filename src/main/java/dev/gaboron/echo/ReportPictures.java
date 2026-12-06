@@ -37,7 +37,14 @@ final class ReportPictures {
     }
 
     ReportArtwork forEdition(String period) {
-        var folder = root.resolve("reports").resolve(period + ".artwork");
+        return forFolder(root.resolve("reports").resolve(period + ".artwork"));
+    }
+
+    ReportArtwork forPreview(String period) {
+        return forFolder(root.resolve("reports").resolve("preview-artwork").resolve(period + ".artwork"));
+    }
+
+    private ReportArtwork forFolder(Path folder) {
         return new ReportArtwork() {
             @Override public Picture trackCover(String resource) {
                 if (resource == null || !resource.matches("spw:[A-Za-z0-9_.:-]{1,160}")) return null;

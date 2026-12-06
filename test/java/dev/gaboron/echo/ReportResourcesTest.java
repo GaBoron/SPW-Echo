@@ -2,6 +2,8 @@ package dev.gaboron.echo;
 
 import org.junit.Test;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.StringReader;
@@ -17,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -24,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import javax.tools.ToolProvider;
@@ -34,6 +38,59 @@ public class ReportResourcesTest {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final Instant BOUNDARY = Instant.parse("2026-12-31T16:00:00Z");
     private static final Clock CLOCK = Clock.fixed(BOUNDARY.plusSeconds(15), ZONE);
+
+    @Test public void unlockedBuildResolvesArtworkForPreviewAndCollectedPages() throws Exception {
+        var root = root();
+        var store = new WeekStore(root, ZONE);
+        store.initialize();
+        appendListening(store);
+        var portrait = Files.createDirectories(root.resolve("artist-portraits")).resolve("Test Artist.jpg");
+        ImageIO.write(new BufferedImage(16, 16, BufferedImage.TYPE_INT_RGB), "jpg", portrait.toFile());
+        var artwork = Files.readAllBytes(portrait);
+        var bundle = bundle("Artwork", artworkProgram(root));
+        var release = release("v1", bundle);
+        ReportResources.Source source = (name, limit) -> {
+            if (name.equals("index.tsv")) return index(release);
+            if (name.equals(release.bundleName())) return bundle;
+            throw new IOException("Unexpected resource " + name);
+        };
+        Function<String, CompletionStage<byte[]>> covers = id -> {
+            assertEquals("test-track", id);
+            return CompletableFuture.completedFuture(artwork);
+        };
+        var reports = root.resolve("reports");
+        var preview = new ReportService(root, CLOCK, new ReportResources(root, source), covers, () -> "local", true);
+        try {
+            preview.start(ZONE);
+            await(() -> preview.collection().previews().size() == 1);
+            preview.requestPreview(preview.collection().previews().getFirst()).get(5, TimeUnit.SECONDS);
+            assertTrue(Files.isDirectory(reports.resolve("preview-artwork").resolve(release.id() + ".artwork")));
+            assertFalse(Files.exists(reports.resolve(release.id() + ".artwork")));
+            assertFalse(Files.exists(reports.resolve(release.id() + ".report")));
+        } finally {
+            preview.close();
+        }
+
+        var standard = new ReportService(root, CLOCK, new ReportResources(root, source));
+        try {
+            standard.start(ZONE);
+            await(() -> standard.due(CLOCK.millis()));
+            standard.prepare(store, CLOCK.millis());
+            await(() -> standard.collection().reports().size() == 1);
+        } finally {
+            standard.close();
+        }
+
+        var unlocked = new ReportService(root, CLOCK, new ReportResources(root, source), covers, () -> "local", true);
+        try {
+            unlocked.start(ZONE);
+            await(() -> unlocked.collection().reports().size() == 1);
+            unlocked.requestPages(release.id()).get(5, TimeUnit.SECONDS);
+            assertTrue(Files.isDirectory(reports.resolve(release.id() + ".artwork")));
+        } finally {
+            unlocked.close();
+        }
+    }
 
     @Test public void coverMetadataSelectsOneOptionalMotionSource() throws IOException {
         var archive = root().resolve("artwork.zip");
@@ -544,7 +601,7 @@ public class ReportResourcesTest {
     }
 
     private static byte[] program(Path root, boolean renderOnly) throws Exception {
-        var source = Files.writeString(root.resolve("TestEdition.java"), """
+        return compileProgram(root, """
                 package fixture;
 
                 import dev.gaboron.echo.reportapi.*;
@@ -572,6 +629,39 @@ public class ReportResourcesTest {
                     }
                 }
                 """.formatted(renderOnly));
+    }
+
+    private static byte[] artworkProgram(Path root) throws Exception {
+        return compileProgram(root, """
+                package fixture;
+
+                import dev.gaboron.echo.reportapi.*;
+                import java.util.List;
+
+                public class TestEdition implements ReportArtworkProgram {
+                    public byte[] calculate(ReportInput input) {
+                        return new byte[]{1};
+                    }
+
+                    public void prepareArtwork(byte[] result, ReportArtwork artwork) {}
+
+                    public List<ReportPage> pages(byte[] result) {
+                        throw new AssertionError("Expected artwork-aware pages");
+                    }
+
+                    public List<ReportPage> pages(byte[] result, ReportArtwork artwork) {
+                        if (artwork.trackCover("spw:test-track") == null) throw new AssertionError("Cover missing");
+                        if (artwork.artistPortrait(new ReportArtwork.Artist("Test Artist", "Song", "")) == null) {
+                            throw new AssertionError("Portrait missing");
+                        }
+                        return List.of();
+                    }
+                }
+                """);
+    }
+
+    private static byte[] compileProgram(Path root, String code) throws Exception {
+        var source = Files.writeString(root.resolve("TestEdition.java"), code);
         var api = dev.gaboron.echo.reportapi.ReportProgram.class;
         var kotlin = Path.of(api.getProtectionDomain().getCodeSource().getLocation().toURI());
         var javaClasses = Path.of(dev.gaboron.echo.reportapi.ReportInput.class.getProtectionDomain().getCodeSource()

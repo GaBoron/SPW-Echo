@@ -56,6 +56,7 @@ public final class ReportService {
     private final Clock clock;
     private final ReportResources resources;
     private final ReportPictures pictures;
+    private final boolean unlockedPreview;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().daemon().name("echo-reports").factory());
     private final ExecutorService pageWorker = Executors.newSingleThreadExecutor(
@@ -87,11 +88,17 @@ public final class ReportService {
 
     ReportService(Path root, Clock clock, ReportResources resources, Function<String, CompletionStage<byte[]>> covers,
                   Supplier<String> portraitSource) {
+        this(root, clock, resources, covers, portraitSource, UNLOCKED_PREVIEW);
+    }
+
+    ReportService(Path root, Clock clock, ReportResources resources, Function<String, CompletionStage<byte[]>> covers,
+                  Supplier<String> portraitSource, boolean unlockedPreview) {
         this.root = root.toAbsolutePath().normalize();
         directory = this.root.resolve("reports");
         this.clock = clock;
         this.resources = resources;
         pictures = new ReportPictures(this.root, covers, portraitSource);
+        this.unlockedPreview = unlockedPreview;
     }
 
     public Collection collection() {
@@ -99,12 +106,12 @@ public final class ReportService {
     }
 
     public boolean unlockedPreview() {
-        return UNLOCKED_PREVIEW;
+        return unlockedPreview;
     }
 
     public CompletableFuture<ReportAssets> requestAssets(ReportRelease release) {
         var request = resources.requestCurrent(release, false);
-        if (!UNLOCKED_PREVIEW && !release.coverOnly()) {
+        if (!unlockedPreview && !release.coverOnly()) {
             request.thenAccept(assets -> {
                 if (assets.hasBody()) submit(() -> pinLegacy(release));
             });
@@ -114,7 +121,7 @@ public final class ReportService {
 
     public CompletableFuture<PreviewBody> requestPreview(PreviewEdition edition) {
         var release = edition.release();
-        if (!UNLOCKED_PREVIEW || release == null || release.coverOnly() || !collection.previews().contains(edition)) {
+        if (!unlockedPreview || release == null || release.coverOnly() || !collection.previews().contains(edition)) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("No Echo report body to preview"));
         }
         return catalogZone.thenCompose(zone -> resources.requestCurrent(release, false).thenComposeAsync(assets -> {
@@ -141,7 +148,8 @@ public final class ReportService {
             }
             if (program == null) return new PreviewBody(statistics, assets, List.of());
             var result = program.calculate(ReportHistory.capture(files).input(statistics, root));
-            return new PreviewBody(statistics, assets, pages(program, statistics.withResult(result), ReportArtwork.NONE));
+            var artwork = pictures.forPreview(edition.id());
+            return new PreviewBody(statistics, assets, pages(program, statistics.withResult(result), artwork));
         } catch (IOException failure) {
             throw new CompletionException(failure);
         }
@@ -162,7 +170,7 @@ public final class ReportService {
             }
         }, worker).thenApplyAsync(program -> {
             try {
-                return pages(program, report, UNLOCKED_PREVIEW ? ReportArtwork.NONE : pictures.forEdition(id));
+                return pages(program, report, pictures.forEdition(id));
             } catch (RuntimeException | LinkageError | ServiceConfigurationError | AssertionError failure) {
                 LOG.log(System.Logger.Level.WARNING, "Could not render Echo report pages for " + id, failure);
                 throw new CompletionException(failure);
@@ -213,7 +221,7 @@ public final class ReportService {
             var releases = shelfResources(clock.millis());
             progress.accept(15);
             return downloadShelfResources(releases, progress).thenApplyAsync(assets -> {
-                boolean complete = (UNLOCKED_PREVIEW || finishResourceUpdate(zone, assets))
+                boolean complete = (unlockedPreview || finishResourceUpdate(zone, assets))
                         && assets.size() == releases.size();
                 return new ResourceUpdate(Map.copyOf(assets), complete);
             }, worker);
@@ -222,7 +230,7 @@ public final class ReportService {
 
     private Set<ReportRelease> shelfResources(long time) {
         var releases = new LinkedHashSet<ReportRelease>();
-        if (UNLOCKED_PREVIEW) {
+        if (unlockedPreview) {
             for (var edition : collection.previews()) {
                 if (edition.release() != null) releases.add(edition.release());
             }
@@ -352,7 +360,7 @@ public final class ReportService {
     }
 
     boolean due(long time) {
-        return !UNLOCKED_PREVIEW && !preparing && (time >= nextCheck || progressRequested.get());
+        return !unlockedPreview && !preparing && (time >= nextCheck || progressRequested.get());
     }
 
     // Called by the history writer directly after flushing the last observations.
@@ -386,7 +394,7 @@ public final class ReportService {
     }
 
     public void acknowledge(Set<String> shown) {
-        if (UNLOCKED_PREVIEW || shown.isEmpty()) return;
+        if (unlockedPreview || shown.isEmpty()) return;
         var ids = Set.copyOf(shown);
         submit(() -> {
             for (String id : ids) {
@@ -660,7 +668,7 @@ public final class ReportService {
         for (var edition : editions.values()) {
             if (edition.resources() != null) releases.put(edition.id(), edition.resources());
         }
-        List<PreviewEdition> previews = UNLOCKED_PREVIEW ? editions.values().stream()
+        List<PreviewEdition> previews = unlockedPreview ? editions.values().stream()
                 .filter(edition -> !published.containsKey(edition.id()))
                 .sorted(Comparator.comparing(ReportEdition::start).reversed())
                 .map(edition -> new PreviewEdition(edition.id(), edition.start(), edition.yearly(),
