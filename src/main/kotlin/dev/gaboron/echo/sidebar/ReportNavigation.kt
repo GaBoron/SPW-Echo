@@ -22,6 +22,7 @@ internal class ReportNavigation(
     private val configRoute = loader.loadClass("${routeType.name}\$ModConfigContent")
     private val reportsRoute = configRoute.getConstructor(String::class.java).newInstance("$pluginId/reports")
     private val navigate = navigatorType.getMethod("navigate", routeType)
+    private val back = navigatorType.getMethod("back")
     private val backStack = navigatorType.getMethod("getNavBackStack")
     private val entryScope = loader.loadClass("androidx.navigation3.runtime.EntryProviderScope")
     val entryBuilder = loader.loadClass("com.xuncorp.voxzen.ui.navigation.AppNavigation_desktopKt")
@@ -47,8 +48,14 @@ internal class ReportNavigation(
     fun isOpen(navigator: Any): Boolean = currentRoute(navigator) == reportsRoute
 
     fun open(navigator: Any) {
-        if (!isOpen(navigator)) {
-            navigate.invoke(navigator, reportsRoute)
+        // A plugin can replace the visible page while the host still has Echo on top of its stack.
+        // Let navigation hooks handle the click even then. The host already ignores duplicate routes.
+        navigate.invoke(navigator, reportsRoute)
+    }
+
+    fun leave(navigator: Any) {
+        if (isOpen(navigator)) {
+            back.invoke(navigator)
         }
     }
 

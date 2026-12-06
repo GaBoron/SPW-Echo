@@ -15,10 +15,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.CompositionLocal
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,8 +52,7 @@ class EchoSidebar private constructor(
     private val captureStatus: Supplier<CaptureStatus>,
     private val reportService: ReportService
 ) : AutoCloseable {
-    private val registrations = ArrayList<HookHandle>(3)
-    private var opening by mutableStateOf<Opening?>(null)
+    private val registrations = ArrayList<HookHandle>(2)
     private var privacyRead by mutableStateOf(false)
     @Volatile private var closed = false
 
@@ -76,29 +73,6 @@ class EchoSidebar private constructor(
             }
         )
         registrations += WorkshopApi.hookRegistrar.afterComposable(
-            className = host.navigationView.declaringClass.name,
-            methodName = host.navigationView.name,
-            inClass = host.navigationShell.name,
-            parameterTypes = emptyList()
-        ) {
-            val request = opening
-            if (!closed && request != null) {
-                key(request) {
-                    PrivacyDialog(
-                        privacy,
-                        dismiss = { if (opening === request) opening = null },
-                        proceed = {
-                            if (!closed && opening === request) {
-                                opening = null
-                                privacyRead = true
-                                reports.open(request.navigator)
-                            }
-                        }
-                    )
-                }
-            }
-        }
-        registrations += WorkshopApi.hookRegistrar.afterComposable(
             className = host.routeRow.declaringClass.name,
             methodName = host.routeRow.name,
             inClass = host.rowCaller.name,
@@ -113,16 +87,18 @@ class EchoSidebar private constructor(
     @Composable
     private fun ReportPage() {
         val navigator = host.navigator.current
-        host.reports.Screen { padding ->
+        val reports = host.reports
+        val active = reports.isOpen(navigator)
+        reports.Screen { padding ->
             if (privacyRead) {
-                ReportsHome(captureStatus, reportService, host.reports.isOpen(navigator), padding)
-            } else {
-                // SPW can restore this destination before the user clicks the sidebar.
-                LaunchedEffect(navigator) {
-                    if (!closed && opening == null && host.reports.isOpen(navigator)) {
-                        opening = Opening(navigator)
-                    }
-                }
+                ReportsHome(captureStatus, reportService, active, padding)
+            } else if (active) {
+                // A replaced navigation surface can only yield once the sidebar requests a host route change.
+                PrivacyDialog(
+                    privacy,
+                    dismiss = { if (!closed) reports.leave(navigator) },
+                    proceed = { if (!closed && reports.isOpen(navigator)) privacyRead = true }
+                )
             }
         }
     }
@@ -136,9 +112,7 @@ class EchoSidebar private constructor(
         val click = Modifier
             .semantics { if (hasNew) stateDescription = "有新报告" }
             .clickable(role = Role.Button) {
-                if (!closed && opening == null) {
-                    if (privacyRead) host.reports.open(navigator) else opening = Opening(navigator)
-                }
+                if (!closed) host.reports.open(navigator)
             }
         val icon: @Composable BoxScope.() -> Unit = {
             val density = LocalDensity.current
@@ -175,7 +149,6 @@ class EchoSidebar private constructor(
 
     override fun close() {
         closed = true
-        opening = null
         privacyRead = false
         for (handle in registrations.asReversed()) {
             try {
@@ -186,8 +159,6 @@ class EchoSidebar private constructor(
         }
         registrations.clear()
     }
-
-    private class Opening(val navigator: Any)
 
     companion object {
         private val LOG = System.getLogger(EchoSidebar::class.java.name)
@@ -243,10 +214,7 @@ internal class SidebarBindings(loader: ClassLoader, pluginId: String) {
     val rowCaller: Class<*> = symbols.rowCaller
     val routeRow: Method = symbols.rowOwner
         .getMethod("\u037f", routeItem, Composer::class.java, Int::class.javaPrimitiveType)
-    val navigationShell: Class<*> = symbols.navigationShell
     private val navigationOwner = loader.loadClass("com.xuncorp.voxzen.ui.navigation.AppNavigationKt")
-    val navigationView: Method = navigationOwner
-        .getMethod("AppNavigation", Composer::class.java, Int::class.javaPrimitiveType)
 
     @Suppress("UNCHECKED_CAST")
     val navigator = navigationOwner.getMethod("getLocalNavigator").invoke(null) as CompositionLocal<Any>
