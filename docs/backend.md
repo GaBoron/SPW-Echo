@@ -1,6 +1,6 @@
 # Echo 采集后端
 
-Echo 使用 Workshop 公共接口采集播放状态、位置、跳转、歌词载入特征和授权后的曲库快照。SPW 1.20.0 上可以补充队列、命令、播放设置、页面和内部曲库字段。是否启用各项补采取决于宿主签名和插件权限。官方公开接口见 [SPW Workshop API](https://github.com/Moriafly/spw-workshop-api)。
+Echo 使用 Workshop 公共接口采集播放状态、位置、跳转、歌词载入特征和授权后的曲库快照。SPW 1.21.0 上可以补充队列、命令、播放设置、页面和内部曲库字段。是否启用各项补采取决于宿主签名和插件权限。官方公开接口见 [SPW Workshop API](https://github.com/Moriafly/spw-workshop-api)。
 
 ## 读取资料
 

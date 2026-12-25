@@ -8,7 +8,7 @@
 | --- | --- |
 | `spw.callback`、`spw.lyrics_callback` | 公开 Workshop 回调，时间是 Echo 接到回调的时刻。 |
 | `spw.snapshot`、`spw.library` | 公开接口返回的当前状态或曲库快照。比较只约束两次成功观测之间的变化。 |
-| `spw.internal`、`spw.internal.queue`、`spw.internal.library` | SPW 1.20.0 的内部方法、状态流或曲库记录。状态和队列约每 2 秒取样，命令是宿主的请求入口，含 `phase=requested` 时需要另找结果证据。 |
+| `spw.internal`、`spw.internal.queue`、`spw.internal.library` | SPW 1.21.0 的内部方法、状态流或曲库记录。状态和队列约每 2 秒取样，命令是宿主的请求入口，含 `phase=requested` 时需要另找结果证据。 |
 | `spw.file_header_tags` | 由宿主带的本地音频标签读取器返回。图像、音频数据和未列出的自由文本标签不进入事件。 |
 | `spw.listen` | 从宿主收听历史只读取得的记录。时间为宿主记录的收听起点。 |
 | `echo`、`echo.supplement`、`echo.maintenance`、`echo.identity_pending` | Echo 产生的区间、维护、覆盖状态与身份等待记录。由证据得到的区间保留原因和精度。 |

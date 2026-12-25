@@ -6,7 +6,18 @@
 
 <p align="center">让每一段聆听，都成为值得收藏的回忆。</p>
 
+<<<<<<< Updated upstream
 <p align="center"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3851222628"><img src="docs/badges/workshop.svg" alt="创意工坊"></a> <a href="https://github.com/GaBoron/SPW-Echo/releases/latest"><img src="docs/badges/release.svg" alt="最新版本"></a> <img src="docs/badges/windows.svg" alt="Windows"> <img src="docs/badges/spw-120.svg" alt="SPW 1.20.0"> <a href="#安装与使用"><img src="docs/badges/install.svg" alt="安装指南"></a> <a href="PRIVACY.md"><img src="docs/badges/privacy.svg" alt="隐私政策"></a> <a href="LICENSE"><img src="docs/badges/mit.svg" alt="MIT 许可证"></a></p>
+=======
+<p align="center">
+  <a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3851222628"><img src="https://img.shields.io/badge/Steam-Workshop-171a21?logo=steam&amp;logoColor=white" alt="Steam Workshop"></a>
+  <a href="https://github.com/GaBoron/SPW-Echo/releases/latest"><img src="https://img.shields.io/github/v/release/GaBoron/SPW-Echo?color=8B5CF6" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&amp;logoColor=white" alt="Windows">
+  <img src="https://img.shields.io/badge/SPW-1.21.0-E69236" alt="SPW 1.21.0">
+  <a href="PRIVACY.md"><img src="https://img.shields.io/badge/Privacy-Local%20First-168a73?logo=shield&amp;logoColor=white" alt="Local First"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-D5A021" alt="MIT License"></a>
+</p>
+>>>>>>> Stashed changes
 
 Echo 是为 Salt Player for Windows（SPW）打造的本地听歌记录与音乐卡片收藏插件。每个月、每一年，将你的聆听足迹凝结成一张专属收藏卡片。
 
@@ -29,7 +40,7 @@ Echo 是为 Salt Player for Windows（SPW）打造的本地听歌记录与音乐
 
 ## 安装与使用
 
-1. 确认使用兼容的 SPW 1.20.0 版本，在 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3851222628) 订阅 Echo 并启用。
+1. 确认使用兼容的 SPW 1.21.0 版本，在 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3851222628) 订阅 Echo 并启用。
 2. 授予音乐库读取与类转换权限，以使用完整的采集功能和侧栏入口。
 3. 从 SPW 主侧栏的「Echo」进入收藏页，首次打开时阅读并确认隐私条款。
 

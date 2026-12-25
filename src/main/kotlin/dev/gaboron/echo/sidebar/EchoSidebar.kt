@@ -171,7 +171,7 @@ class EchoSidebar private constructor(
             captureStatus: Supplier<CaptureStatus>,
             reportService: ReportService
         ): EchoSidebar? {
-            if (spwVersion != "1.20.0") return null
+            if (spwVersion != "1.21.0") return null
             return try {
                 if (!WorkshopApi.manager.isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) return null
                 val sidebar = EchoSidebar(
@@ -201,7 +201,7 @@ class EchoSidebar private constructor(
     }
 }
 
-/** SPW 1.20.0 has no public sidebar registration API. Keep its native row and route bindings here. */
+/** SPW 1.21.0 has no public sidebar registration API. Keep its native row and route bindings here. */
 internal class SidebarBindings(loader: ClassLoader, pluginId: String) {
     private val symbols = SidebarSymbols.resolve(loader)
     private val routeType = loader.loadClass("com.xuncorp.voxzen.ui.navigation.ScreenRoute")

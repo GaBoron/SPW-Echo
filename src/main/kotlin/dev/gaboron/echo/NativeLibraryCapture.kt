@@ -25,7 +25,7 @@ internal class NativeLibraryCapture(
     private val runtime: EchoRuntime,
     hooks: NativePlaybackCapture
 ) : AutoCloseable {
-    private val compatible = version == "1.20.0"
+    private val compatible = version == "1.21.0"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var playlists: Map<String, Playlist> = emptyMap()
     private var playlistBaseline = false
@@ -253,7 +253,7 @@ internal class NativeLibraryCapture(
     private companion object {
         const val SOURCE = "spw.internal.library"
         const val TRACK = "com.xuncorp.voxzen.data.entity.Track"
-        const val TRACK_REPOSITORY = "androidx.compose.ui.\u03ee"
+        const val TRACK_REPOSITORY = "androidx.compose.ui.\u056a"
         const val PLAYLIST = "com.xuncorp.voxzen.data.entity.Playlist"
         const val PLAYLIST_REPOSITORY = "androidx.compose.ui.\u0b88"
         const val OBFUSCATED_FIRST = "\u037f"

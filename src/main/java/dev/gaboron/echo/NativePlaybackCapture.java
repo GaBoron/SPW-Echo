@@ -9,7 +9,7 @@ import com.xuncorp.spw.workshop.api.hook.MethodHookParam;
 import java.lang.reflect.Method;
 import java.util.*;
 
-/** Read-only bindings for the SPW 1.20.0 playback implementation. */
+/** Read-only bindings for the SPW 1.21.0 playback implementation. */
 final class NativePlaybackCapture implements AutoCloseable {
     private static final String SERVICE = "com.xuncorp.voxzen.service.PlaybackService";
     private static final String CONTROLLER = "com.xuncorp.voxzen.service.PlaybackController";
@@ -41,7 +41,7 @@ final class NativePlaybackCapture implements AutoCloseable {
     NativePlaybackCapture(String version, EchoRuntime runtime) {
         this.runtime = runtime;
         try {
-            if (!"1.20.0".equals(version)) {
+            if (!"1.21.0".equals(version)) {
                 capabilities.add(capability("native_host", "unavailable", "unverified_host_version"));
                 return;
             }
@@ -120,7 +120,7 @@ final class NativePlaybackCapture implements AutoCloseable {
                     Integer.toString(java.lang.reflect.Array.getLength(call.getArgs()[0])))), items);
             hook(SERVICE, "addToPlayNext", call -> request("queue.command", "add_next", Map.of("size",
                     Integer.toString(java.lang.reflect.Array.getLength(call.getArgs()[1])))),
-                    type("androidx.compose.ui.\u0165$\u037f"), items);
+                    type("androidx.compose.ui.\u068f$\u037f"), items);
             hook(SERVICE, "selectQueueEntry$Voxzen_composeApp",
                     call -> request("player.command", "select_entry", Map.of()), String.class, continuation);
             hook(SERVICE, "moveQueueEntryBefore$Voxzen_composeApp",
@@ -138,7 +138,7 @@ final class NativePlaybackCapture implements AutoCloseable {
             hook(CONTROLLER, method, call -> request("settings.command", method, numericArgs(call, "enabled")), boolean.class);
         }
         hook(CONTROLLER, "changeDevice", call -> request("output.command", "select_device", Map.of()), String.class);
-        hook("androidx.compose.ui.\u0430", "\u037f", call ->
+        hook("androidx.compose.ui.\u095c", "\u037f", call ->
                 request("player.source_context", "play_selected_tracks", Map.of("surface", "track_context_menu")), Set.class);
         hook(CONFIG, "updatePlaybackScreenLyricsVisible", call -> request("usage.lyrics", "playback_panel",
                 numericArgs(call, "visible")), boolean.class);
@@ -171,7 +171,7 @@ final class NativePlaybackCapture implements AutoCloseable {
     }
 
     private void searchHooks() {
-        String search = "com.xuncorp.voxzen.ui.component.\u0790";
+        String search = "com.xuncorp.voxzen.ui.component.\u0791";
         try {
             var state = type("androidx.compose.runtime.MutableState");
             var field = type("androidx.compose.foundation.text.input.TextFieldState");
@@ -377,14 +377,14 @@ final class NativePlaybackCapture implements AutoCloseable {
             var controller = instance(CONTROLLER);
             flow = controller.getClass().getMethod("getPlaybackQueueState").invoke(controller);
             value = stateValue();
-            var state = type("androidx.compose.ui.\u0f4b");
+            var state = type("androidx.compose.ui.\u0931");
             mode = state.getMethod("\u037f");
             normal = state.getMethod("\u0528");
             normalIndex = state.getMethod("\u0529");
             random = state.getMethod("\u052a");
             randomIndex = state.getMethod("\u052b");
             ready = state.getMethod("\u052c");
-            var entry = type("androidx.compose.ui.\u0166");
+            var entry = type("androidx.compose.ui.\u10c1");
             entryId = entry.getMethod("\u037f");
             entryData = entry.getMethod("\u0528");
             mediaId = type("com.xuncorp.pisces.PiscesMediaItem").getMethod("\u037f");

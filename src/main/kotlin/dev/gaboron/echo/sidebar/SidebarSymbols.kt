@@ -1,6 +1,6 @@
 package dev.gaboron.echo.sidebar
 
-/** Two observed SPW 1.20.0 builds use different obfuscated names for the same UI. */
+/** Obfuscated SPW 1.21.0 UI bindings for the sidebar row and host screen. */
 internal class SidebarSymbols private constructor(
     val routeItem: Class<*>,
     val rowOwner: Class<*>,
@@ -12,24 +12,10 @@ internal class SidebarSymbols private constructor(
     companion object {
         fun resolve(loader: ClassLoader): SidebarSymbols {
             fun load(name: String) = loader.loadClass("androidx.compose.ui.$name")
-            fun current() = SidebarSymbols(
+            return SidebarSymbols(
                 load("\u02ad\$\u052a"), load("\u09dd"), load("\u09dd\$\u052f"),
-                load("\u060b"), load("\u0765"), load("\u062b")
+                load("\u060b"), load("\u0765"), load("\u0549")
             )
-            fun previous() = SidebarSymbols(
-                load("\u07ea\$\u052a"), load("\u0765"), load("\u0765\$\u052f"),
-                load("\u06c9"), load("\u02ad"), load("\u0169")
-            )
-            return try {
-                current()
-            } catch (failure: ClassNotFoundException) {
-                try {
-                    previous()
-                } catch (previous: ClassNotFoundException) {
-                    failure.addSuppressed(previous)
-                    throw failure
-                }
-            }
         }
     }
 }
