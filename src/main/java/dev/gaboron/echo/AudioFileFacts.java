@@ -109,44 +109,9 @@ final class AudioFileFacts {
     }
 
     /** Reads headers and tags through SPW 1.21.0's bundled Nebula native reader. */
-    private static final class NebulaReader implements TagBackend {
-        private final Method readLibraryEntry;
-        private final Method entryFields;
-        private final Method entryAudio;
-        private final Method sampleRate;
-        private final Method bitsPerSample;
-        private final Method bitrate;
-        private final Field channels;
-        private final Field codec;
-        private final Object legacyEncoding;
-        private final Method legacyDecode;
-
+    private static final class NebulaReader extends io.github.gaboron.spwhooks.audio.NebulaAccess implements TagBackend {
         NebulaReader(ClassLoader loader) throws ReflectiveOperationException {
-            loader.loadClass("com.xuncorp.voxzen.tag.DesktopNebulaKt").getMethod("getDesktopNebula").invoke(null);
-            readLibraryEntry = loader.loadClass("com.xuncorp.nebula.Nebula").getMethod("\u0529", String.class);
-            var entryType = readLibraryEntry.getReturnType();
-            entryFields = entryType.getMethod("\u037f");
-            entryAudio = entryType.getMethod("\u0528");
-            var audioType = entryAudio.getReturnType();
-            sampleRate = audioType.getMethod("\u037f");
-            bitsPerSample = audioType.getMethod("\u0528");
-            bitrate = audioType.getMethod("\u052a");
-            channels = audioType.getDeclaredField("\u0528");
-            codec = audioType.getDeclaredField("\u052d");
-            if (!channels.trySetAccessible() || !codec.trySetAccessible()) {
-                throw new IllegalAccessException("Nebula AudioInfo fields");
-            }
-            Object decoder = null;
-            Method decode = null;
-            try {
-                var legacyType = loader.loadClass("com.xuncorp.voxzen.tag.reader.LegacyTagEncoding");
-                decoder = legacyType.getField("INSTANCE").get(null);
-                decode = legacyType.getMethod("decode", Path.class, Map.class);
-            } catch (ReflectiveOperationException ignored) {
-                // Legacy charset decoding is optional.
-            }
-            legacyEncoding = decoder;
-            legacyDecode = decode;
+            super(loader);
         }
 
         @Override public Map<String, String> inspect(Path path) throws ReflectiveOperationException {

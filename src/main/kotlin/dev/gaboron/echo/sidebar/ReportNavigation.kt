@@ -18,32 +18,11 @@ internal class ReportNavigation(
     navigatorType: Class<*>,
     pluginId: String,
     screenOwner: Class<*>
-) {
-    private val configRoute = loader.loadClass("${routeType.name}\$ModConfigContent")
-    private val reportsRoute = configRoute.getConstructor(String::class.java).newInstance("$pluginId/reports")
-    private val navigate = navigatorType.getMethod("navigate", routeType)
-    private val back = navigatorType.getMethod("back")
-    private val backStack = navigatorType.getMethod("getNavBackStack")
-    private val entryScope = loader.loadClass("androidx.navigation3.runtime.EntryProviderScope")
-    val entryBuilder = loader.loadClass("com.xuncorp.voxzen.ui.navigation.AppNavigation_desktopKt")
-        .getMethod("appNavigationBuilder", entryScope)
-    private val classProviders = entryScope.getDeclaredField("clazzProviders").apply { isAccessible = true }
-    private val provider = loader.loadClass("androidx.navigation3.runtime.EntryClassProvider")
-    private val contentKey = provider.getDeclaredMethod("getClazzContentKey").apply { isAccessible = true }
-    private val metadata = provider.getDeclaredMethod("getMetadata").apply { isAccessible = true }
-    @Suppress("UNCHECKED_CAST")
-    private val contentType = Function3::class.java as Class<@Composable (Any) -> Unit>
-    private val getContent = provider.getDeclaredMethod("getContent").apply { isAccessible = true }
-    private val copyProvider = provider.getDeclaredMethod(
-        "copy", KClass::class.java, Function1::class.java, Function1::class.java, Function3::class.java
-    ).apply { isAccessible = true }
+) : io.github.gaboron.spwhooks.navigation.EntryBindings(loader, routeType, navigatorType) {
+    private val reportsRoute = configPage("$pluginId/reports")
     private var nativeContent: (@Composable (Any) -> Unit)? = null
     private var decoratedContent: (@Composable (Any) -> Unit)? = null
-    private val hostScreen = screenOwner.getMethod(
-        "\u037f", Modifier::class.java, Function2::class.java, String::class.java, String::class.java,
-        Function2::class.java, Function4::class.java, BasicScreenStyle::class.java, Function4::class.java,
-        Composer::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
-    )
+    private val hostScreen = io.github.gaboron.spwhooks.navigation.basicScreen(screenOwner)
 
     fun isOpen(navigator: Any): Boolean = currentRoute(navigator) == reportsRoute
 

@@ -115,3 +115,23 @@ tasks.register<Jar>("reportSdkJar") {
     from(sourceSets.main.get().output)
     include("dev/gaboron/echo/reportapi/**", "META-INF/*.kotlin_module")
 }
+
+val hookVersion = "1.21.0-dev25-r1"
+val embeddedHooks = configurations.create("embeddedHooks") {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+dependencies.add(embeddedHooks.name, "io.github.gaboron:spw-hook-helper:$hookVersion")
+configurations.compileOnly { extendsFrom(embeddedHooks) }
+configurations.testImplementation { extendsFrom(embeddedHooks) }
+
+tasks.named<Zip>("plugin") {
+    into("classes") {
+        from(embeddedHooks.elements.map { files ->
+            val jar = files.single().asFile
+            check(jar.name == "spw-hook-helper-$hookVersion.jar") { "Unexpected SPW Hook Helper: $jar" }
+            zipTree(jar)
+        })
+        include("io/github/gaboron/spwhooks/**", "META-INF/spw-hook-helper.kotlin_module")
+    }
+}

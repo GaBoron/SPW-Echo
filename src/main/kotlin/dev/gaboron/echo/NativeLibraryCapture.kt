@@ -1,5 +1,10 @@
 package dev.gaboron.echo
 
+import io.github.gaboron.spwhooks.HostEvent
+import io.github.gaboron.spwhooks.library.TrackRows
+import io.github.gaboron.spwhooks.library.PlaylistRows
+import io.github.gaboron.spwhooks.SpwHooks
+
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import java.lang.reflect.Method
@@ -25,7 +30,7 @@ internal class NativeLibraryCapture(
     private val runtime: EchoRuntime,
     hooks: NativePlaybackCapture
 ) : AutoCloseable {
-    private val compatible = version == "1.21.0"
+    private val compatible = version == SpwHooks.HOST_VERSION
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var playlists: Map<String, Playlist> = emptyMap()
     private var playlistBaseline = false
@@ -36,47 +41,44 @@ internal class NativeLibraryCapture(
     }
 
     private fun register(hooks: NativePlaybackCapture) {
-        val continuation = Continuation::class.java
         runCatching {
-            val trackArray = java.lang.reflect.Array.newInstance(type(TRACK), 0).javaClass
-            hooks.hook(TRACK_REPOSITORY, OBFUSCATED_FIRST, {
+            hooks.hook(HostEvent.upsertTracks) {
                 if (granted()) {
                     runtime.libraryChanged()
                     mutation("library.command", "upsert_tracks",
                         mapOf("count" to java.lang.reflect.Array.getLength(it.args[0]).toString()))
                 }
-            }, trackArray, continuation)
-            hooks.hook(TRACK_REPOSITORY, OBFUSCATED_FIRST, {
+            }
+            hooks.hook(HostEvent.removeTracks) {
                 if (granted()) {
                     runtime.libraryChanged()
                     mutation("library.command", "remove_tracks", mapOf("count" to (it.args[0] as List<*>).size.toString()))
                 }
-            }, List::class.java, type("com.xuncorp.voxzen.data.AppDatabase"), continuation)
-            hooks.hook(TRACK_REPOSITORY, OBFUSCATED_FIRST, {
+            }
+            hooks.hook(HostEvent.searchTracks) {
                 if (granted() && it.args[0] != null) {
                     runtime.observe(HostObservation.action("usage.search", SOURCE, null, null,
                         mapOf("category" to "track", "signal" to "query_dispatched")))
                 }
-            }, String::class.java, Int::class.javaPrimitiveType, continuation)
-            val playlist = type(PLAYLIST)
-            hooks.hook(PLAYLIST_REPOSITORY, OBFUSCATED_FIRST, {
+            }
+            hooks.hook(HostEvent.upsertPlaylist) {
                 if (granted()) {
                     runtime.libraryChanged()
                     mutation("playlist.command", "upsert", emptyMap())
                 }
-            }, playlist, continuation)
-            hooks.hook(PLAYLIST_REPOSITORY, OBFUSCATED_FIRST, {
+            }
+            hooks.hook(HostEvent.updatePlaylist) {
                 if (granted()) {
                     runtime.libraryChanged()
                     mutation("playlist.command", "update_metadata", emptyMap())
                 }
-            }, type("com.xuncorp.voxzen.data.entity.PlaylistUpdate"), continuation)
-            hooks.hook(PLAYLIST_REPOSITORY, OBFUSCATED_FIRST, {
+            }
+            hooks.hook(HostEvent.addPlaylistTracks) {
                 if (granted()) {
                     runtime.libraryChanged()
                     mutation("playlist.command", "add_tracks", mapOf("count" to (it.args[0] as List<*>).size.toString()))
                 }
-            }, List::class.java, String::class.java, continuation)
+            }
         }.onFailure {
             runtime.observe(NativePlaybackCapture.capability("library.native_hooks", "unavailable", "binding_missing"))
         }
@@ -88,94 +90,67 @@ internal class NativeLibraryCapture(
     }
 
     fun enrich(tracks: List<Track>): CompletionStage<List<Track>> = background(tracks, "library.audio_columns") {
-        val repo = type("${TRACK_REPOSITORY}\$${OBFUSCATED_FIRST}").getMethod(OBFUSCATED_FIRST).invoke(null)
-        val method = repo.javaClass.getMethod(OBFUSCATED_FIRST, Continuation::class.java)
-        val hostRows = callSuspend(method, repo) as List<*>
-        val model = type(TRACK)
-        val id = model.getMethod("getId")
-        val gain = model.getMethod("getReplayGain")
-        val gainFields = mapOf(
-            "replayGainTrackDb" to "getTrackGain", "replayGainAlbumDb" to "getAlbumGain",
-            "replayGainTrackPeak" to "getTrackPeak", "replayGainAlbumPeak" to "getAlbumPeak")
-            .mapValues { gain.returnType.getMethod(it.value) }
-        val scalars = mapOf(
-            "librarySampleRateHz" to "getSampleRate", "libraryBitrateRaw" to "getBitrate",
-            "libraryBitsPerSample" to "getBitsPerSample", "fileSizeBytes" to "getSize",
-            "libraryAddedTime" to "getAddedTime", "libraryModifiedTime" to "getModifiedTime"
-        ).mapValues { model.getMethod(it.value) }
-        val hash = model.getMethod("getAudioHash")
-        val native = hostRows.filterNotNull().associateBy { id.invoke(it) as String }
-        tracks.map { track ->
-            val row = native[track.id()] ?: return@map track
-            val fields = LinkedHashMap(track.fields())
-            fields["audioFieldsSource"] = "spw.internal.library"
-            for ((key, accessor) in scalars) {
-                val scalar = accessor.invoke(row) as Number
-                if (scalar.toDouble() > 0) NativePlaybackCapture.putScalar(fields, key, scalar)
+        with(TrackRows(WorkshopApi::class.java.classLoader)) {
+            val hostRows = callSuspend(method, repo) as List<*>
+            val native = hostRows.filterNotNull().associateBy { id.invoke(it) as String }
+            tracks.map { track ->
+                val row = native[track.id()] ?: return@map track
+                val fields = LinkedHashMap(track.fields())
+                fields["audioFieldsSource"] = "spw.internal.library"
+                for ((key, accessor) in scalars) {
+                    val scalar = accessor.invoke(row) as Number
+                    if (scalar.toDouble() > 0) NativePlaybackCapture.putScalar(fields, key, scalar)
+                }
+                val gainValue = gain.invoke(row)
+                if (gainValue != null) {
+                    val values = gainFields.mapValues { (_, accessor) -> accessor.invoke(gainValue) as Number }
+                    for ((key, value) in values) NativePlaybackCapture.putScalar(fields, key, value)
+                    fields["replayGainDefaultTuple"] = values.all { (key, value) ->
+                        value.toDouble() == if (key.endsWith("Peak")) 1.0 else 0.0
+                    }.toString()
+                }
+                val fingerprint = hash.invoke(row) as? String
+                if (fingerprint != null && fingerprint.matches(Regex("[0-9a-fA-F]{8,128}"))) {
+                    fields["hostAudioHash"] = fingerprint
+                }
+                Track(track.id(), track.location(), fields.toMap())
             }
-            val gainValue = gain.invoke(row)
-            if (gainValue != null) {
-                val values = gainFields.mapValues { (_, accessor) -> accessor.invoke(gainValue) as Number }
-                for ((key, value) in values) NativePlaybackCapture.putScalar(fields, key, value)
-                fields["replayGainDefaultTuple"] = values.all { (key, value) ->
-                    value.toDouble() == if (key.endsWith("Peak")) 1.0 else 0.0
-                }.toString()
-            }
-            val fingerprint = hash.invoke(row) as? String
-            if (fingerprint != null && fingerprint.matches(Regex("[0-9a-fA-F]{8,128}"))) {
-                fields["hostAudioHash"] = fingerprint
-            }
-            Track(track.id(), track.location(), fields.toMap())
         }
     }
 
     fun playlistFacts(): CompletionStage<List<HostObservation>> = background(emptyList(), "library.playlists") {
         val epoch = runtime.supplementalEpoch()
-        val repository = type(PLAYLIST_REPOSITORY)
-        val lazyRepo = repository.getMethod("\u0528").invoke(null) as Lazy<*>
-        val repo = lazyRepo.value ?: return@background emptyList()
-        val flow = repository.getMethod(OBFUSCATED_FIRST)
-        val membership = repository.getMethod("\u0528", String::class.java)
-        val model = type(PLAYLIST)
-        val id = model.getMethod("getId")
-        val title = model.getMethod("getTitle")
-        val description = model.getMethod("getDescription")
-        val created = model.getMethod("getCreatedTime")
-        val sort = model.getMethod("getTrackSort")
-        val descending = model.getMethod("getTrackSortDescending")
-        val rows = type("com.xuncorp.voxzen.data.entity.PlaylistWithOrderedTracks").getMethod("getTracks")
-        val member = type("com.xuncorp.voxzen.data.entity.TrackInPlaylist")
-        val item = member.getMethod("getTrack")
-        val itemId = item.returnType.getMethod("getId")
-        val all = (flow.invoke(repo) as Flow<*>).first() as List<*>
-        if (all.size > 250) throw IllegalStateException("playlist count exceeds observation limit")
-        var remaining = 50_000
-        val observed = linkedMapOf<String, Playlist>()
-        for (playlist in all.filterNotNull()) {
-            val hostId = id.invoke(playlist) as String
-            val playlistId = "playlist:" + Track.fingerprint(hostId)
-            val detail = (membership.invoke(repo, hostId) as Flow<*>).first()
-            val entries = detail?.let { rows.invoke(it) as List<*> }
-            if (entries != null) {
-                remaining -= entries.size
-                if (remaining < 0) throw IllegalStateException("playlist membership exceeds observation limit")
+        with(PlaylistRows(WorkshopApi::class.java.classLoader)) {
+            val all = (flow.invoke(repo) as Flow<*>).first() as List<*>
+            if (all.size > 250) throw IllegalStateException("playlist count exceeds observation limit")
+            var remaining = 50_000
+            val observed = linkedMapOf<String, Playlist>()
+            for (playlist in all.filterNotNull()) {
+                val hostId = id.invoke(playlist) as String
+                val playlistId = "playlist:" + Track.fingerprint(hostId)
+                val detail = (membership.invoke(repo, hostId) as Flow<*>).first()
+                val entries = detail?.let { rows.invoke(it) as List<*> }
+                if (entries != null) {
+                    remaining -= entries.size
+                    if (remaining < 0) throw IllegalStateException("playlist membership exceeds observation limit")
+                }
+                observed[playlistId] = Playlist(
+                    Track.fingerprint(title.invoke(playlist) as? String ?: ""),
+                    Track.fingerprint(description.invoke(playlist) as? String ?: ""),
+                    created.invoke(playlist) as Long,
+                    sort.invoke(playlist) as Int,
+                    descending.invoke(playlist) as Boolean,
+                    entries?.map { row -> Track.reference(itemId.invoke(item.invoke(row)) as? String) }
+                )
             }
-            observed[playlistId] = Playlist(
-                Track.fingerprint(title.invoke(playlist) as? String ?: ""),
-                Track.fingerprint(description.invoke(playlist) as? String ?: ""),
-                created.invoke(playlist) as Long,
-                sort.invoke(playlist) as Int,
-                descending.invoke(playlist) as Boolean,
-                entries?.map { row -> Track.reference(itemId.invoke(item.invoke(row)) as? String) }
-            )
+            if (epoch != runtime.supplementalEpoch()) return@background emptyList()
+            if (playlistEpoch != epoch) {
+                playlists = emptyMap()
+                playlistBaseline = false
+                playlistEpoch = epoch
+            }
+            describePlaylists(observed)
         }
-        if (epoch != runtime.supplementalEpoch()) return@background emptyList()
-        if (playlistEpoch != epoch) {
-            playlists = emptyMap()
-            playlistBaseline = false
-            playlistEpoch = epoch
-        }
-        describePlaylists(observed)
     }
 
     private fun describePlaylists(observed: Map<String, Playlist>): List<HostObservation> = buildList {
@@ -252,13 +227,6 @@ internal class NativeLibraryCapture(
 
     private companion object {
         const val SOURCE = "spw.internal.library"
-        const val TRACK = "com.xuncorp.voxzen.data.entity.Track"
-        const val TRACK_REPOSITORY = "androidx.compose.ui.\u056a"
-        const val PLAYLIST = "com.xuncorp.voxzen.data.entity.Playlist"
-        const val PLAYLIST_REPOSITORY = "androidx.compose.ui.\u0b88"
-        const val OBFUSCATED_FIRST = "\u037f"
-
-        fun type(name: String) = NativePlaybackCapture.type(name)
         fun granted(): Boolean = try {
             val manager = WorkshopApi.manager
             manager.isPermissionGranted(PluginPermission.LIBRARY_READ) &&

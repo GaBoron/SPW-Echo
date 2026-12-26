@@ -171,7 +171,7 @@ class EchoSidebar private constructor(
             captureStatus: Supplier<CaptureStatus>,
             reportService: ReportService
         ): EchoSidebar? {
-            if (spwVersion != "1.21.0") return null
+            if (spwVersion != io.github.gaboron.spwhooks.SpwHooks.HOST_VERSION) return null
             return try {
                 if (!WorkshopApi.manager.isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) return null
                 val sidebar = EchoSidebar(
@@ -202,31 +202,8 @@ class EchoSidebar private constructor(
 }
 
 /** SPW 1.21.0 has no public sidebar registration API. Keep its native row and route bindings here. */
-internal class SidebarBindings(loader: ClassLoader, pluginId: String) {
-    private val symbols = SidebarSymbols.resolve(loader)
-    private val routeType = loader.loadClass("com.xuncorp.voxzen.ui.navigation.ScreenRoute")
-    private val navigatorType = loader.loadClass("com.xuncorp.voxzen.ui.navigation.Navigator")
-    private val settings = loader.loadClass("${routeType.name}\$Settings").getField("INSTANCE").get(null)
-    private val routeItem = symbols.routeItem
-    private val getRoute = routeItem.getMethod("\u0528").also { check(it.returnType == routeType) }
+internal class SidebarBindings(loader: ClassLoader, pluginId: String) : io.github.gaboron.spwhooks.compose.SidebarRoute(loader) {
     val reports = ReportNavigation(loader, routeType, navigatorType, pluginId, symbols.screen)
-
-    val rowCaller: Class<*> = symbols.rowCaller
-    val routeRow: Method = symbols.rowOwner
-        .getMethod("\u037f", routeItem, Composer::class.java, Int::class.javaPrimitiveType)
-    private val navigationOwner = loader.loadClass("com.xuncorp.voxzen.ui.navigation.AppNavigationKt")
-
-    @Suppress("UNCHECKED_CAST")
-    val navigator = navigationOwner.getMethod("getLocalNavigator").invoke(null) as CompositionLocal<Any>
-
-    private val layout = symbols.layout.getMethod(
-        "\u037f", String::class.java, Boolean::class.javaPrimitiveType, Modifier::class.java,
-        Boolean::class.javaPrimitiveType, Modifier::class.java, Color::class.java,
-        symbols.metrics, Function3::class.java, Composer::class.java,
-        Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
-    )
-
-    fun isSettings(item: Any?): Boolean = routeItem.isInstance(item) && getRoute.invoke(item) === settings
 
     fun row(
         title: String,
