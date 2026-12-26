@@ -1,5 +1,6 @@
 package dev.gaboron.echo;
 
+import dev.gaboron.echo.spwhooks.SpwHooks;
 import com.xuncorp.spw.workshop.api.PluginPermission;
 import com.xuncorp.spw.workshop.api.WorkshopApi;
 import com.xuncorp.spw.workshop.api.hook.HookHandle;
@@ -11,8 +12,8 @@ import java.util.*;
 
 /** Read-only bindings for the SPW 1.21.0 playback implementation. */
 final class NativePlaybackCapture implements AutoCloseable {
-    private static final String SERVICE = "com.xuncorp.voxzen.service.PlaybackService";
-    private static final String CONTROLLER = "com.xuncorp.voxzen.service.PlaybackController";
+    private static final String SERVICE = SpwHooks.SERVICE;
+    private static final String CONTROLLER = SpwHooks.CONTROLLER;
     private static final String CONFIG = "com.xuncorp.voxzen.util.AppConfig";
     private static final String NAV = "com.xuncorp.voxzen.ui.navigation.Navigator";
     private static final String ROUTE = "com.xuncorp.voxzen.ui.navigation.ScreenRoute";
@@ -247,7 +248,7 @@ final class NativePlaybackCapture implements AutoCloseable {
                 Map.entry("playerLyricsSubText", "getShowPlayerLyricsSubText"),
                 Map.entry("desktopLyricsSubText", "getShowDesktopLyricsSubText"),
                 Map.entry("romanizationMode", "getLyricsRomanizationMode")));
-        var speed = controls.getClass().getMethod("getPlaybackSpeed");
+        var speed = new SpwHooks(LOADER).resolve(SpwHooks.SPEED);
         var order = config.getClass().getMethod("getLyricsRetrievalOrder");
         var exclusive = config.getClass().getMethod("getExclusiveProperties");
         var exclusiveValue = exclusive.getReturnType().getMethod("\u037f");
@@ -375,19 +376,19 @@ final class NativePlaybackCapture implements AutoCloseable {
 
         QueueProbe() throws ReflectiveOperationException {
             var controller = instance(CONTROLLER);
-            flow = controller.getClass().getMethod("getPlaybackQueueState").invoke(controller);
+            var hooks = new SpwHooks(LOADER);
+            flow = hooks.resolve(SpwHooks.QUEUE_FLOW).invoke(controller);
             value = stateValue();
-            var state = type("androidx.compose.ui.\u0931");
-            mode = state.getMethod("\u037f");
-            normal = state.getMethod("\u0528");
-            normalIndex = state.getMethod("\u0529");
-            random = state.getMethod("\u052a");
-            randomIndex = state.getMethod("\u052b");
-            ready = state.getMethod("\u052c");
-            var entry = type("androidx.compose.ui.\u10c1");
-            entryId = entry.getMethod("\u037f");
-            entryData = entry.getMethod("\u0528");
-            mediaId = type("com.xuncorp.pisces.PiscesMediaItem").getMethod("\u037f");
+            var layout = hooks.resolve(SpwHooks.QUEUE);
+            mode = layout.mode();
+            normal = layout.original();
+            normalIndex = layout.index();
+            random = layout.shuffled();
+            randomIndex = layout.shuffledIndex();
+            ready = layout.ready();
+            entryId = layout.slot();
+            entryData = layout.media();
+            mediaId = hooks.resolve(SpwHooks.MEDIA_ID);
         }
 
         HostObservation.Queue read() throws ReflectiveOperationException {
