@@ -6,7 +6,7 @@
 
 <p align="center">让每一段聆听，都成为值得收藏的回忆。</p>
 
-<p align="center"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3851222628"><img src="docs/badges/workshop.svg" alt="创意工坊"></a> <a href="https://github.com/GaBoron/SPW-Echo/releases/tag/v0.2.1"><img src="docs/badges/release.svg" alt="v0.2.1"></a> <a href="#安装与使用"><img src="docs/badges/spw-121.svg" alt="源码 SPW 1.21.0"></a> <a href="#收藏条件"><img src="docs/badges/reports.svg" alt="收藏条件"></a> <a href="PRIVACY.md"><img src="docs/badges/privacy.svg" alt="隐私政策"></a> <a href="LICENSE"><img src="docs/badges/mit.svg" alt="MIT"></a></p>
+<p align="center"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3851222628"><img src="docs/badges/workshop.svg" alt="创意工坊"></a> <a href="https://github.com/GaBoron/SPW-Echo/releases/tag/v0.2.1"><img src="docs/badges/release.svg" alt="v0.2.1"></a> <a href="#安装与使用"><img src="docs/badges/spw-121.svg" alt="SPW 1.21.0"></a> <a href="#收藏条件"><img src="docs/badges/reports.svg" alt="收藏条件"></a> <a href="PRIVACY.md"><img src="docs/badges/privacy.svg" alt="隐私政策"></a> <a href="LICENSE"><img src="docs/badges/mit.svg" alt="MIT"></a></p>
 
 Echo 是为 Salt Player for Windows（SPW）打造的本地听歌记录与音乐卡片收藏插件。每个月、每一年，将你的聆听足迹凝结成一张专属收藏卡片。
 
