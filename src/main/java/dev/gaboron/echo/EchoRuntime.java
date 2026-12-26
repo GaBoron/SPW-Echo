@@ -34,10 +34,8 @@ final class EchoRuntime {
     private long dropped;
     private long droppedExtra;
     private long supplementalEpoch;
-    private long stateRevision;
-    private long trackRevision;
-    private long refreshedTrack;
-    private boolean trackRefreshInFlight;
+    private final Snapshot playback = new Snapshot("playback_snapshot");
+    private final Snapshot media = new Snapshot("current_media");
     private boolean libraryInFlight;
     private boolean libraryObservationsInFlight;
     private boolean telemetryInFlight;
@@ -120,13 +118,14 @@ final class EchoRuntime {
     }
 
     synchronized void onPlaying(boolean playing) {
-        stateRevision++;
+        playback.cancel();
+        media.invalidatePending();
         offer((recorder, time) -> recorder.playing(time, playing, "spw.callback"));
     }
 
     synchronized void onState(String state) {
         offer((recorder, time) -> recorder.state(time, state));
-        if ("Ready".equals(state) && accepting) trackRevision++;
+        if ("Ready".equals(state) && accepting) media.request();
     }
 
     synchronized void onMedia(java.util.function.Supplier<Track> conversion) {
@@ -138,7 +137,10 @@ final class EchoRuntime {
                 recorder.track(time, null, "echo.identity_pending");
             }
         });
-        if (accepting) trackRevision++;
+        if (accepting) {
+            media.request();
+            playback.invalidatePending();
+        }
     }
 
     CompletableFuture<Void> stop() {
@@ -221,7 +223,6 @@ final class EchoRuntime {
         flush(store, pending);
         status = enabled ? CaptureStatus.RECORDING : CaptureStatus.PAUSED;
         if (enabled && listens != null) listens.enable(started);
-        if (enabled && !closing) initializePlayback();
         long checkAt = started.nanos();
         long flushAt = started.nanos();
         long libraryAt = started.nanos();
@@ -237,7 +238,8 @@ final class EchoRuntime {
                     lost += inputs.size();
                     inputs.clear();
                     generation++;
-                    trackRefreshInFlight = false;
+                    playback.request();
+                    media.request();
                     libraryInFlight = false;
                     libraryObservationsInFlight = false;
                     telemetryInFlight = false;
@@ -248,7 +250,6 @@ final class EchoRuntime {
             }
             if (lost > 0) {
                 recorder.loss(now, lost);
-                if (!closing) initializePlayback();
             }
             if (input != null) {
                 recorder.clock(input.time);
@@ -277,7 +278,8 @@ final class EchoRuntime {
                         droppedExtra = 0;
                         generation++;
                         supplementalEpoch++;
-                        trackRefreshInFlight = false;
+                        playback.request();
+                        media.request();
                         libraryInFlight = false;
                         libraryObservationsInFlight = false;
                         telemetryInFlight = false;
@@ -290,7 +292,6 @@ final class EchoRuntime {
                     status = enabled ? CaptureStatus.RECORDING : CaptureStatus.PAUSED;
                     if (enabled) {
                         if (listens != null) listens.enable(now);
-                        initializePlayback();
                         libraryBaseline = null;
                         librarySnapshot = null;
                         libraryAt = clock;
@@ -301,7 +302,7 @@ final class EchoRuntime {
                 }
             }
             if (enabled && !closing) {
-                refreshTrack();
+                refreshPlayback(clock);
                 if (clock - telemetryAt >= 0) {
                     refreshTelemetry();
                     telemetryAt = clock + TimeUnit.SECONDS.toNanos(2);
@@ -394,51 +395,96 @@ final class EchoRuntime {
         }
     }
 
-    private synchronized void initializePlayback() {
-        if (closing) return;
-        long revision = stateRevision;
-        long epoch = generation;
-        trackRevision++;
-        snapshots.execute(() -> {
-            try {
-                boolean value = host.playing();
-                synchronized (this) {
-                    if (revision == stateRevision && epoch == generation) {
-                        offer((recorder, time) -> recorder.playing(time, value, "spw.snapshot"));
-                    }
-                }
-            } catch (RuntimeException | LinkageError failure) {
-                unavailable(epoch, "playback_snapshot", failure);
-            }
-        });
+    private synchronized void refreshPlayback(long now) {
+        if (!collecting()) return;
+        playback.poll(now, host::playing, (epoch, value) ->
+                offer((recorder, time) -> recorder.playing(time, value, "spw.snapshot")));
+        media.poll(now, host::current, this::acceptTrack);
     }
 
-    private synchronized void refreshTrack() {
-        if (closing || trackRefreshInFlight || refreshedTrack == trackRevision) return;
-        long revision = trackRevision;
-        long epoch = generation;
-        refreshedTrack = revision;
-        trackRefreshInFlight = true;
-        snapshots.execute(() -> {
-            try {
-                Track item = host.current();
-                synchronized (this) {
-                    if (epoch == generation && revision == trackRevision) {
-                        offer((sink, time) -> sink.track(time, item, "spw.snapshot"));
-                        if (item != null && item.resource() != null) requestAudio(epoch, item.resource());
-                        if (item != null && !item.id().isEmpty() && artworkRequested.add(item.id())) {
-                            requestArtwork(epoch, item);
-                        }
+    private void acceptTrack(long epoch, Track item) {
+        offer((sink, time) -> sink.track(time, item, "spw.snapshot"));
+        if (item != null && item.resource() != null) requestAudio(epoch, item.resource());
+        if (item != null && !item.id().isEmpty() && artworkRequested.add(item.id())) {
+            requestArtwork(epoch, item);
+        }
+    }
+
+    // All state is guarded by EchoRuntime. Only the host read runs outside the lock.
+    private final class Snapshot {
+        private static final int MAX_RETRIES = 4;
+        private final String capability;
+        private long revision;
+        private boolean pending = true;
+        private boolean inFlight;
+        private int failures;
+        private long retryAt;
+
+        Snapshot(String capability) {
+            this.capability = capability;
+        }
+
+        void request() {
+            revision++;
+            pending = true;
+            failures = 0;
+        }
+
+        void cancel() {
+            revision++;
+            pending = false;
+        }
+
+        void invalidatePending() {
+            if (pending) revision++;
+        }
+
+        <T> void poll(long now, Supplier<T> read, BiConsumer<Long, T> accept) {
+            if (!pending || inFlight || (failures > 0 && now - retryAt < 0)) return;
+            long expected = revision;
+            long epoch = generation;
+            inFlight = true;
+            snapshots.execute(() -> {
+                synchronized (EchoRuntime.this) {
+                    if (!current(epoch, expected)) {
+                        inFlight = false;
+                        return;
                     }
                 }
-            } catch (RuntimeException | LinkageError failure) {
-                unavailable(epoch, "current_media", failure);
-            } finally {
-                synchronized (this) {
-                    if (epoch == generation) trackRefreshInFlight = false;
+                T value;
+                try {
+                    value = read.get();
+                } catch (RuntimeException | LinkageError failure) {
+                    synchronized (EchoRuntime.this) {
+                        inFlight = false;
+                        if (!current(epoch, expected)) return;
+                        failed(epoch, failure);
+                    }
+                    return;
+                }
+                synchronized (EchoRuntime.this) {
+                    inFlight = false;
+                    if (!current(epoch, expected)) return;
+                    pending = false;
+                    accept.accept(epoch, value);
+                }
+            });
+        }
+
+        private boolean current(long epoch, long expected) {
+            return collecting() && epoch == generation && expected == revision;
+        }
+
+        private void failed(long epoch, Throwable failure) {
+            if (++failures == 1) {
+                unavailable(epoch, capability, failure);
+                if (this == media) {
+                    offer((sink, time) -> sink.track(time, null, "echo.identity_pending"));
                 }
             }
-        });
+            pending = failures <= MAX_RETRIES;
+            if (pending) retryAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(1L << (failures - 1));
+        }
     }
 
     private void requestAudio(long epoch, String resource) {

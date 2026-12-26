@@ -6,6 +6,7 @@ import java.nio.file.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.Assert.*;
@@ -338,6 +339,118 @@ public class EchoBackendTest {
         for (var file : store.files()) bytes += Files.size(file);
         System.out.println("Simulated one hour of listening: " + bytes + " bytes in week files");
         assertTrue("week files: " + bytes + " bytes", bytes < 96 * 1024);
+    }
+
+    private static class PlaybackHost implements EchoRuntime.Host {
+        @Override public boolean playing() { return true; }
+        @Override public Track current() { return null; }
+        @Override public CompletionStage<List<Track>> library() {
+            return CompletableFuture.completedFuture(List.of());
+        }
+        @Override public CompletionStage<String> artwork(String id) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    @Test public void playbackSnapshotsRecoverWithoutCallbacks() throws Exception {
+        var store = store();
+        var states = new AtomicInteger();
+        var tracks = new AtomicInteger();
+        var runtime = new EchoRuntime(store.root, Map.of(), new PlaybackHost() {
+            @Override public boolean playing() {
+                if (states.incrementAndGet() == 1) throw new IllegalStateException();
+                return true;
+            }
+            @Override public Track current() {
+                if (tracks.incrementAndGet() <= 2) throw new LinkageError();
+                return track("recovered", false);
+            }
+        });
+        runtime.start();
+        try {
+            await(() -> contains(store, "player.media"));
+        } finally {
+            runtime.stop().get(5, TimeUnit.SECONDS);
+        }
+        var events = all(store).events();
+        assertEquals(2, states.get());
+        assertEquals(3, tracks.get());
+        assertEquals(2, events.stream().filter(e -> e.type().equals("capture.unavailable")).count());
+        assertEquals(1, events.stream().filter(e -> e.type().equals("play.open")).count());
+        assertTrue(events.stream().anyMatch(e -> e.type().equals("player.media")
+                && "spw:recovered".equals(e.resource())));
+    }
+
+    @Test public void callbacksSupersedeInFlightSnapshotsAndEmptyMediaIsFinal() throws Exception {
+        var store = store();
+        var stateRead = new CountDownLatch(1);
+        var mediaRead = new CountDownLatch(1);
+        var paused = new CompletableFuture<Void>();
+        var switched = new CompletableFuture<Void>();
+        var tracks = new AtomicInteger();
+        var runtime = new EchoRuntime(store.root, Map.of(), new PlaybackHost() {
+            @Override public boolean playing() {
+                stateRead.countDown();
+                paused.orTimeout(5, TimeUnit.SECONDS).join();
+                return true;
+            }
+            @Override public Track current() {
+                if (tracks.incrementAndGet() > 1) return null;
+                mediaRead.countDown();
+                switched.orTimeout(5, TimeUnit.SECONDS).join();
+                return track("stale", false);
+            }
+        });
+        runtime.start();
+        try {
+            assertTrue(stateRead.await(5, TimeUnit.SECONDS));
+            runtime.onPlaying(false);
+            paused.complete(null);
+            assertTrue(mediaRead.await(5, TimeUnit.SECONDS));
+            runtime.onMedia(() -> track("next", false));
+            switched.complete(null);
+            await(() -> tracks.get() >= 2);
+            await(() -> contains(store, "player.is_playing"));
+        } finally {
+            paused.complete(null);
+            switched.complete(null);
+            runtime.stop().get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(2, tracks.get());
+        assertTrue(all(store).events().stream().noneMatch(e -> e.type().equals("play.open")
+                || e.type().equals("capture.unavailable") || "spw:stale".equals(e.resource())));
+    }
+
+    @Test public void failedReadyRefreshLeavesGapBeforeNewTrack() throws Exception {
+        var store = store();
+        var tracks = new AtomicInteger();
+        var confirmed = new LinkedBlockingQueue<String>();
+        var runtime = new EchoRuntime(store.root, Map.of(), new PlaybackHost() {
+            @Override public CompletionStage<String> artwork(String id) {
+                confirmed.add(id);
+                return super.artwork(id);
+            }
+            @Override public Track current() {
+                return switch (tracks.incrementAndGet()) {
+                    case 1 -> track("old", false);
+                    case 2 -> throw new IllegalStateException();
+                    default -> track("new", false);
+                };
+            }
+        });
+        runtime.start();
+        try {
+            assertEquals("old", confirmed.poll(5, TimeUnit.SECONDS));
+            runtime.onState("Ready");
+            assertEquals("new", confirmed.poll(5, TimeUnit.SECONDS));
+        } finally {
+            runtime.stop().get(5, TimeUnit.SECONDS);
+        }
+        var events = all(store).events();
+        assertEquals(Arrays.asList("spw:old", null, "spw:new"), events.stream()
+                .filter(e -> e.type().equals("player.media")).map(EchoEvent::resource).toList());
+        assertTrue(events.stream().anyMatch(e -> e.type().equals("play.activity") && e.resource() == null
+                && Long.parseLong(e.data().get("elapsedMs")) > 0));
     }
 
     private static void await(BooleanSupplier ready) throws InterruptedException {

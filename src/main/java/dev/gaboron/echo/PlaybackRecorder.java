@@ -180,6 +180,8 @@ final class PlaybackRecorder {
         String next = track == null ? null : track.resource();
         if (!Objects.equals(old, next)) {
             if (old != null) endPlay(time, "media_changed");
+            // Keep the same play, but close unattributed activity before assigning a resource.
+            else finishActivity(time, "media_observed");
             observed = null;
             breakSegment("media_observed");
             current = track;
