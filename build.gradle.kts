@@ -116,7 +116,9 @@ tasks.register<Jar>("reportSdkJar") {
     include("dev/gaboron/echo/reportapi/**", "META-INF/*.kotlin_module")
 }
 
-val hookVersion = "1.21.0-dev25-r2"
+val hookVersion = providers.gradleProperty("spwHookHelperVersion").orNull?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: error("Missing spwHookHelperVersion in gradle.properties")
 val embeddedHooks = configurations.create("embeddedHooks") {
     isCanBeConsumed = false
     isTransitive = false
@@ -124,6 +126,19 @@ val embeddedHooks = configurations.create("embeddedHooks") {
 dependencies.add(embeddedHooks.name, "io.github.gaboron:spw-hook-helper:$hookVersion")
 configurations.compileOnly { extendsFrom(embeddedHooks) }
 configurations.testImplementation { extendsFrom(embeddedHooks) }
+
+val verifyEmbeddedHooks = tasks.register("verifyEmbeddedHooks") {
+    val expected = "spw-hook-helper-$hookVersion.jar"
+    val jars = embeddedHooks.elements
+    inputs.files(jars)
+    doLast {
+        val jar = jars.get().single().asFile
+        check(jar.name == expected) {
+            "SPW Hook Helper version mismatch: expected $expected from gradle.properties, got ${jar.name} ($jar)"
+        }
+    }
+}
+tasks.named("compileKotlin") { dependsOn(verifyEmbeddedHooks) }
 
 tasks.named<Zip>("plugin") {
     into("classes") {
