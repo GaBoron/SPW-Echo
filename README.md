@@ -39,6 +39,10 @@ Echo 在启用且采集未暂停时记录播放历史。侧栏出现 `NEW` 时�
 
 Echo 不上传听歌历史或个人报告，不需要账号。报告资源通过网络下载，艺人画像可按配置从公开服务获取，也可关闭联网画像查询。详细数据处理方式见 [隐私条款](PRIVACY.md)。
 
+## 第三方声明
+
+[SPW Hook Helper](https://github.com/GaBoron/SPW-Hook-Helper) 用于适配 SPW 宿主内部接口，Copyright © 2026 GaBoron，采用 [GPL-3.0-only](https://github.com/GaBoron/SPW-Hook-Helper/blob/main/LICENSE)。插件内嵌该库，无需单独安装。完整许可与署名见包内 `classes/io/github/gaboron/spwhooks/` 下的 `LICENSE` 和 `NOTICE`。
+
 ## 开发与构建
 
 使用 JDK 25，在 Git Bash 中运行 `./gradlew plugin cliJar`。在 SPW 创意工坊本地导入 `build/libs/spw-echo-x.y.z.spmod` 并启用。示例文件名中的 `x.y.z` 请替换为实际版本号。
