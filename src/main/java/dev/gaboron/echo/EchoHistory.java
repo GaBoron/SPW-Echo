@@ -1,9 +1,11 @@
 package dev.gaboron.echo;
 
+import java.awt.Desktop;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.function.Predicate;
 
@@ -88,6 +90,40 @@ final class EchoHistory {
             store.initialize();
             return appendMaintenance("identity.link", isResource(subject) ? subject : null, null,
                     Map.of("kind", kind, "subject", subject, "target", target));
+        }
+    }
+
+    @FunctionalInterface
+    interface TrashMover {
+        boolean moveToTrash(Path file) throws IOException;
+    }
+
+    List<Path> deleteWeek(LocalDate monday) throws IOException {
+        return deleteWeek(monday, file -> {
+            if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH)) {
+                throw new IOException("Could not move Echo history to Trash: " + file.getFileName());
+            }
+            return Desktop.getDesktop().moveToTrash(file.toFile());
+        }, System.currentTimeMillis());
+    }
+
+    List<Path> deleteWeek(LocalDate monday, TrashMover trash, long deletedAtUtc) throws IOException {
+        try (var lease = store.lock()) {
+            var name = store.file(monday).getFileName();
+            var files = store.files().stream().filter(file -> file.getFileName().equals(name)).toList();
+            if (files.isEmpty()) throw new IOException("No week file: " + name);
+            var moved = new ArrayList<Path>(files.size());
+            try {
+                for (var file : files) {
+                    if (!trash.moveToTrash(file)) {
+                        throw new IOException("Could not move Echo history to Trash: " + file);
+                    }
+                    moved.add(file);
+                }
+            } finally {
+                if (!moved.isEmpty()) HostListeningCapture.recordDeletedWeek(store, monday, deletedAtUtc);
+            }
+            return List.copyOf(moved);
         }
     }
 

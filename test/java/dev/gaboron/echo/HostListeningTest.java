@@ -61,6 +61,55 @@ public class HostListeningTest {
                 captured.stream().map(EchoEvent::type).toList());
     }
 
+    @Test public void deletedCurrentWeekIsNotRestoredByLookbackWhileLaterListensContinue() throws Exception {
+        var store = store();
+        var earlier = row("earlier", START - 3_600_000L, 20_000);
+        var recent = row("recent", START + 10_000L, 15_000);
+        var afterDelete = row("after-delete", START + 70_000L, 12_000);
+        HostListeningCapture.Reader host = (from, until) -> List.of(earlier, recent, afterDelete).stream()
+                .filter(row -> row.start() >= from && row.start() < until).toList();
+        collect(store, host, START, START + 30_000L);
+        assertEquals(List.of("earlier", "recent"),
+                read(store).stream().map(EchoEvent::related).toList());
+
+        var deleted = new EchoHistory(store).deleteWeek(LocalDate.parse("2026-11-30"), Files::deleteIfExists, START + 50_000L);
+        assertEquals(1, deleted.size());
+        assertTrue(store.files().isEmpty());
+
+        collect(store, host, START + 60_000L, START + 80_000L);
+        var captured = read(store).stream().filter(event -> event.type().startsWith("listen.host")).toList();
+        assertEquals(List.of("after-delete"), captured.stream().map(EchoEvent::related).toList());
+        assertEquals(List.of(HostListeningCapture.LIVE), captured.stream().map(EchoEvent::type).toList());
+    }
+
+    @Test public void deletedPreviousWeekWithinLookbackIsNotRestoredWhileCurrentWeekUpdates() throws Exception {
+        var store = store();
+        long sundayNight = Instant.parse("2026-12-06T15:00:00Z").toEpochMilli();
+        long mondayMorning = Instant.parse("2026-12-07T01:00:00Z").toEpochMilli();
+        var sunday = row("sunday", sundayNight, 20_000);
+        var mondayInitial = row("monday", mondayMorning + 10_000L, 15_000);
+        HostListeningCapture.Reader beforeDelete = (from, until) -> List.of(sunday, mondayInitial).stream()
+                .filter(row -> row.start() >= from && row.start() < until).toList();
+        collect(store, beforeDelete, mondayMorning, mondayMorning + 30_000L);
+        assertEquals(2, store.files().size());
+
+        new EchoHistory(store).deleteWeek(LocalDate.parse("2026-11-30"), Files::deleteIfExists, mondayMorning + 40_000L);
+        assertEquals(List.of("2026-12-07.echo"),
+                store.files().stream().map(path -> path.getFileName().toString()).toList());
+
+        var mondayRevised = row("monday", mondayMorning + 10_000L, 25_000);
+        var mondayLater = row("monday-later", mondayMorning + 70_000L, 10_000);
+        HostListeningCapture.Reader afterDelete = (from, until) -> List.of(sunday, mondayRevised, mondayLater).stream()
+                .filter(row -> row.start() >= from && row.start() < until).toList();
+        collect(store, afterDelete, mondayMorning + 60_000L, mondayMorning + 80_000L);
+
+        assertEquals(List.of("2026-12-07.echo"),
+                store.files().stream().map(path -> path.getFileName().toString()).toList());
+        var captured = read(store).stream().filter(event -> event.type().startsWith("listen.host")).toList();
+        assertEquals(List.of("monday", "monday", "monday-later"), captured.stream().map(EchoEvent::related).toList());
+        assertEquals("25000", captured.get(1).data().get("elapsedMs"));
+    }
+
     @Test public void reportPrefersHostTotalsAndRetainsUnmatchedAndRawEvidence() throws Exception {
         var store = store();
         var events = List.of(

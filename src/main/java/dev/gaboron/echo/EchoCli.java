@@ -1,6 +1,5 @@
 package dev.gaboron.echo;
 
-import java.awt.Desktop;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
@@ -75,20 +74,8 @@ public final class EchoCli {
             case "revoke-identity" -> System.out.println(new EchoHistory(new WeekStore(directory))
                     .revokeIdentity(args[1]));
             case "delete-week" -> {
-                var store = new WeekStore(directory);
-                try (var lease = store.lock()) {
-                    var name = store.file(LocalDate.parse(args[1])).getFileName();
-                    var files = store.files().stream().filter(file -> file.getFileName().equals(name)).toList();
-                    if (files.isEmpty()) throw new IOException("No week file: " + name);
-                    if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.MOVE_TO_TRASH)) {
-                        throw new IOException("Could not move Echo history to Trash: " + name);
-                    }
-                    for (var file : files) {
-                        if (!Desktop.getDesktop().moveToTrash(file.toFile())) {
-                            throw new IOException("Could not move Echo history to Trash: " + file);
-                        }
-                        System.out.println("Moved to Trash: " + file);
-                    }
+                for (var file : new EchoHistory(new WeekStore(directory)).deleteWeek(LocalDate.parse(args[1]))) {
+                    System.out.println("Moved to Trash: " + file);
                 }
             }
             default -> throw new AssertionError(command);
