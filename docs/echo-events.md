@@ -70,7 +70,7 @@
 | `playlist.entries`、`playlist.complete` | 成员使用和 `playlist.snapshot` 相同的 `related` 批次。块的 `offset` 为零基序号，`rows` 每行一个曲目资源，空行形容未解析的成员，保留空行和重复项。仅在批次完整时替换成员顺序。 |
 | `identity.link`、`identity.revoke` | 人工关系声明 `kind`、`subject`、`target`。撤销事件通过 `related` 引用被撤销的关系。 |
 
-文件标签是作者或标签工具写入的值，BPM、调性和语言的可信度依赖原标签。ReplayGain 是已有的增益与峰值信息，与 LUFS 实测响度采用不同口径。缺少标签时，目前没有额外解码音频来估算这些属性。
+文件标签是作者或标签工具写入的值，BPM、调性和语言的可信度依赖原标签。ReplayGain 是已有的增益与峰值信息，与 LUFS 实测响度采用不同口径。插件不为这些事件额外解码音频。可选的[独立分析程序](audio-analysis.md)通过资源与位置指纹关联实测值，结果保存在周文件之外。
 
 ## 会话、时钟与覆盖
 
