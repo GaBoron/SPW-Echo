@@ -171,22 +171,54 @@ class Worker(unittest.TestCase):
         self.assertFalse(self.export())
 
     def test_interrupted_file_and_deduplication(self):
-        self.db.execute(
-            "CREATE TABLE cache(digest TEXT, source TEXT, result TEXT, PRIMARY KEY(digest,source))"
-        )
+        app.init_db(self.db)
 
         def interrupt(stream, checkpoint):
             raise app.Cancelled
 
-        def lookup():
-            return app.lookup(self.db, self.music, self.path, lambda: None, False)
+        def lookup(export=False):
+            return app.lookup(self.db, self.music, self.path, lambda: None, export)
 
         with patch("audio.features.measure", interrupt), self.assertRaises(app.Cancelled):
             lookup()
         self.assertEqual(self.db.execute("SELECT count(*) FROM cache").fetchone(), (0,))
         with patch("audio.features.measure", wraps=measure) as decoder:
-            self.assertEqual(lookup(), lookup())
+            first = lookup()
+            with patch.object(app, "digest", wraps=app.digest) as full_hash:
+                self.assertEqual(first, lookup())
+                self.assertEqual(first, lookup(export=True))
+                self.assertEqual(full_hash.call_count, 0)
             self.assertEqual(decoder.call_count, 1)
+
+        # mtime-only change falls back to full digest, reuses cache without re-decoding, and refreshes index.
+        stat = self.path.stat()
+        os.utime(self.path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        with (
+            patch("audio.features.measure", wraps=measure) as decoder,
+            patch.object(app, "digest", wraps=app.digest) as full_hash,
+        ):
+            self.assertEqual(first, lookup())
+            self.assertEqual(decoder.call_count, 0)
+            self.assertEqual(full_hash.call_count, 1)
+        with patch.object(app, "digest", wraps=app.digest) as full_hash:
+            self.assertEqual(first, lookup(export=True))
+            self.assertEqual(full_hash.call_count, 0)
+
+        # Even if stat metadata appears identical (e.g. FAT32/exFAT or restored timestamps),
+        # sampled quick_digest catches same-size content changes without returning stale results.
+        self.assertGreater(self.path.stat().st_size, 3 * app.SAMPLE_BYTES)
+        with self.path.open("rb") as fp:
+            same_stat = os.fstat(fp.fileno())
+        self.db.execute(
+            "UPDATE files SET stamp=?",
+            (":".join(map(str, app.stamp(same_stat))),),
+        )
+        raw = bytearray(self.path.read_bytes())
+        mid = len(raw) // 2
+        raw[mid] ^= 0xFF
+        self.path.write_bytes(raw)
+        with patch.object(app, "stamp", return_value=app.stamp(same_stat)):
+            self.assertIsNone(lookup(export=True))
 
         def replace(stream, checkpoint):
             result = measure(stream, checkpoint)
