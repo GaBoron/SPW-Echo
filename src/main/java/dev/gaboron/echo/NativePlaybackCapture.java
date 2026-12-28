@@ -12,7 +12,7 @@ import com.xuncorp.spw.workshop.api.hook.MethodHookParam;
 import java.lang.reflect.Method;
 import java.util.*;
 
-/** Read-only bindings for the SPW 1.21.0 playback implementation. */
+/** Read-only bindings for the host playback implementation. */
 final class NativePlaybackCapture implements AutoCloseable {
     private static final String APP = "spw.internal";
     private static final ClassLoader LOADER = WorkshopApi.class.getClassLoader();
@@ -36,13 +36,9 @@ final class NativePlaybackCapture implements AutoCloseable {
     @FunctionalInterface private interface ProbeFactory { BoundProbe bind() throws ReflectiveOperationException; }
     @FunctionalInterface interface Callback { void accept(MethodHookParam call) throws ReflectiveOperationException; }
 
-    NativePlaybackCapture(String version, EchoRuntime runtime) {
+    NativePlaybackCapture(EchoRuntime runtime) {
         this.runtime = runtime;
         try {
-            if (!SpwHooks.HOST_VERSION.equals(version)) {
-                capabilities.add(capability("native_host", "unavailable", "unverified_host_version"));
-                return;
-            }
             if (!WorkshopApi.manager().isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) {
                 capabilities.add(capability("native_host", "unavailable", "class_transform_permission"));
                 return;

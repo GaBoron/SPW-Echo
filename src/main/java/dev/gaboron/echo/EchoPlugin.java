@@ -83,8 +83,8 @@ public final class EchoPlugin extends SpwPlugin {
                 }
             }, reportSetting("report_portrait_source", "netease", "local"),
                     reportSetting("report_resource_mirror", "", ""));
-            nativePlayback = new NativePlaybackCapture(context.getSpwVersion(), runtime);
-            nativeLibrary = new NativeLibraryCapture(context.getSpwVersion(), runtime, nativePlayback);
+            nativePlayback = new NativePlaybackCapture(runtime);
+            nativeLibrary = new NativeLibraryCapture(runtime, nativePlayback);
             var next = runtime;
             previousStop.handle((ignored, error) -> {
                 synchronized (EchoPlugin.class) {
@@ -104,7 +104,7 @@ public final class EchoPlugin extends SpwPlugin {
                 }
             }, "echo-shutdown");
             Runtime.getRuntime().addShutdownHook(shutdownHook);
-            sidebar = EchoSidebar.install(context.getSpwVersion(), context.getPluginId(), dataDirectory,
+            sidebar = EchoSidebar.install(context.getPluginId(), dataDirectory,
                     next::status, next.reports());
         }
     }

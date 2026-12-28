@@ -165,13 +165,11 @@ class EchoSidebar private constructor(
 
         @JvmStatic
         fun install(
-            spwVersion: String,
             pluginId: String,
             dataDirectory: Path,
             captureStatus: Supplier<CaptureStatus>,
             reportService: ReportService
         ): EchoSidebar? {
-            if (spwVersion != io.github.gaboron.spwhooks.SpwHooks.HOST_VERSION) return null
             return try {
                 if (!WorkshopApi.manager.isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) return null
                 val sidebar = EchoSidebar(

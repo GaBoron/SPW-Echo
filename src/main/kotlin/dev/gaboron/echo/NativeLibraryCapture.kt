@@ -3,7 +3,6 @@ package dev.gaboron.echo
 import io.github.gaboron.spwhooks.HostEvent
 import io.github.gaboron.spwhooks.library.TrackRows
 import io.github.gaboron.spwhooks.library.PlaylistRows
-import io.github.gaboron.spwhooks.SpwHooks
 
 import com.xuncorp.spw.workshop.api.PluginPermission
 import com.xuncorp.spw.workshop.api.WorkshopApi
@@ -26,18 +25,16 @@ import kotlinx.coroutines.withTimeout
 
 /** Reads the audio columns and playlist relationships behind SPW's permission-gated library. */
 internal class NativeLibraryCapture(
-    version: String,
     private val runtime: EchoRuntime,
     hooks: NativePlaybackCapture
 ) : AutoCloseable {
-    private val compatible = version == SpwHooks.HOST_VERSION
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var playlists: Map<String, Playlist> = emptyMap()
     private var playlistBaseline = false
     private var playlistEpoch = Long.MIN_VALUE
 
     init {
-        if (compatible && granted()) register(hooks)
+        if (granted()) register(hooks)
     }
 
     private fun register(hooks: NativePlaybackCapture) {
@@ -195,8 +192,8 @@ internal class NativeLibraryCapture(
     )
 
     private fun <T> background(fallback: T, capability: String, block: suspend () -> T): CompletionStage<T> {
-        if (!compatible || !granted()) {
-            runtime.observe(NativePlaybackCapture.capability(capability, "unavailable", "unsupported_or_permission"))
+        if (!granted()) {
+            runtime.observe(NativePlaybackCapture.capability(capability, "unavailable", "permission_unavailable"))
             return CompletableFuture.completedFuture(fallback)
         }
         val output = CompletableFuture<T>()
