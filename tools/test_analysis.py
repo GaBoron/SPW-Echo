@@ -159,6 +159,11 @@ class Worker(unittest.TestCase):
         self.assertEqual(before, (self.week.read_bytes(), self.path.read_bytes()))
         self.assertEqual(self.db.execute("SELECT count(*) FROM cache").fetchone(), (2,))
         rows = self.export()
+        snapshot = self.data / "analysis.ndjson"
+        def published():
+            return {r["resource"]: r["measured"] for r in map(json.loads, snapshot.read_text().splitlines())}
+
+        self.assertEqual(rows, published())
         self.assertEqual(sorted(v["status"] for v in rows.values()), ["decode_error", "ok", "ok"])
         self.assertIsNone(rows["spw:a"]["bpm"])
         stamp = self.path.stat()
@@ -169,6 +174,8 @@ class Worker(unittest.TestCase):
         self.assertEqual(self.export()["spw:a"]["status"], "silence")
         self.week.unlink()
         self.assertFalse(self.export())
+        self.run_cli("once")
+        self.assertEqual({}, published())
 
     def test_interrupted_file_and_deduplication(self):
         app.init_db(self.db)

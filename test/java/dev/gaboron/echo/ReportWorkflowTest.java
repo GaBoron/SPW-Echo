@@ -124,10 +124,53 @@ public class ReportWorkflowTest {
         assertEquals("1000", spans.get(1).data().get("elapsedMs"));
     }
 
+    private static String measurement(String resource, String location, String fields) {
+        return """
+                {"resource":"%s","locationFingerprint":"%s","measured":{\
+                "source":"echo-pcm-v1","status":"ok","sha256":"%s",%s}}
+                """.formatted(resource, location, location, fields);
+    }
+
+    @Test public void audioWeightsRepeatedListeningAndExcludesUnknownValuesPerMetric() throws Exception {
+        var store = store();
+        var a = "a".repeat(64);
+        var b = "b".repeat(64);
+        var first = measurement("local:" + a, a, "\"bpm\":90,\"integratedLUFS\":-18,\"musicalKey\":\"C major\"");
+        Files.writeString(store.root.resolve("analysis.ndjson"), first + first + "broken\n"
+                + measurement("local:" + b, b, "\"bpm\":150,\"integratedLUFS\":null,\"crestFactorDb\":0")
+                + measurement("spw:track", a, "\"bpm\":100")
+                + measurement("local:" + "c".repeat(64), "c".repeat(64), "\"bpm\":120").replace("ok", "silence"));
+        var audio = AudioMeasurements.load(store.root);
+        audio.snapshot(ReportHistory.decoded(new EchoEvent(moment(-9000), "fixture", 0, "track.snapshot",
+                "echo", null, "spw:track", null, Map.of("locationFingerprint", b), null, null)));
+        var stats = new ReportStatistics(catalog("2026-12\n").getFirst(), ZONE, audio);
+        int sequence = 0;
+        for (var resource : List.of("local:" + a, "local:" + a, "local:" + b, "local:" + "c".repeat(64))) {
+            long duration = sequence == 0 ? 2000 : 1000;
+            stats.accept(new EchoEvent(moment(-1000), "fixture", ++sequence, "play.interval", "echo", "play",
+                    resource, null, Map.of("elapsedMs", Long.toString(duration)), moment(-1000 - duration).utc(), null));
+        }
+        stats.accept(interval(5, -1000, 2000, "1000,900,-500;2000,2000,500", 3000));
+        var result = stats.finish(NEW_YEAR, 0).audio();
+        assertEquals(6400, result.listeningMs());
+        assertEquals(4000, result.measuredMs());
+        assertEquals(105, result.bpm().mean(), 0);
+        assertEquals(3000, result.integratedLUFS().coveredMs());
+        assertEquals(-18, result.integratedLUFS().mean(), 0);
+        assertEquals(0, result.crestFactorDb().mean(), 0);
+        assertNull(result.samplePeakDbFS().mean());
+        assertEquals(Map.of("C major", 3000L), result.musicalKeyMs());
+    }
+
     @Test public void overdueReportsAreCollectedOnceAndReadReceiptsSurviveRestart() throws Exception {
         var store = store();
         long twelveHours = Duration.ofHours(12).toMillis();
+        var location = "a".repeat(64);
+        var snapshot = store.root.resolve("analysis.ndjson");
+        Files.writeString(snapshot, measurement("spw:track", location, "\"bpm\":120"));
         store.append(List.of(
+                new EchoEvent(moment(-twelveHours), "fixture", 0, "track.snapshot", "echo", null, "spw:track",
+                        null, Map.of("locationFingerprint", location), null, null),
                 listening(1, -twelveHours, -1_000),
                 interval(2, -1_000, 1_000, "2000,2000,0", 2_000)));
         var editions = catalog("2026-12\n2026\n2027-01\n");
@@ -149,11 +192,17 @@ public class ReportWorkflowTest {
         } finally {
             first.close();
         }
+        Files.writeString(snapshot, "");
         var restarted = service(store, Clock.offset(clock, Duration.ofDays(1)));
         try {
             restarted.start(ZONE, () -> editions);
             await(() -> restarted.collection().reports().size() == 2);
             assertEquals(Set.of("2026"), restarted.collection().unread());
+            for (var report : restarted.collection().reports()) {
+                var input = ReportHistory.capture(store.committedFiles(), store.root).input(report, store.root);
+                assertEquals(twelveHours, input.audio().bpm().coveredMs());
+                assertEquals(120, input.audio().bpm().mean(), 0);
+            }
             assertTrue(restarted.collection().reports().stream().allMatch(report -> report.generatedAt().equals(clock.instant())));
             assertFalse(restarted.due(now));
         } finally {

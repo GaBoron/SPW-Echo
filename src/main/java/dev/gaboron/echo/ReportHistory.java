@@ -1,5 +1,6 @@
 package dev.gaboron.echo;
 
+import dev.gaboron.echo.reportapi.ReportAudio;
 import dev.gaboron.echo.reportapi.ReportDamage;
 import dev.gaboron.echo.reportapi.ReportEvent;
 import dev.gaboron.echo.reportapi.ReportInput;
@@ -42,11 +43,11 @@ record ReportHistory(List<Prefix> files) {
     }
 
     ReportInput input(ListeningReport report, Path root) {
-        return new Input(report.id(), report.start(), report.end(), report.calendarZone(), root, files);
+        return new Input(report.id(), report.start(), report.end(), report.calendarZone(), root, files, report.audio());
     }
 
     ReportInput input(ReportEdition edition, ZoneId zone, Path root) {
-        return new Input(edition.id(), edition.start(), edition.end(), zone, root, files);
+        return new Input(edition.id(), edition.start(), edition.end(), zone, root, files, ReportAudio.empty(0));
     }
 
     static ReportEvent decoded(EchoEvent event) {
@@ -57,7 +58,7 @@ record ReportHistory(List<Prefix> files) {
     }
 
     private record Input(String id, LocalDate start, LocalDate end, ZoneId calendarZone,
-                         Path root, List<Prefix> files) implements ReportInput {
+                         Path root, List<Prefix> files, ReportAudio audio) implements ReportInput {
         @Override public void readEvents(Consumer<ReportEvent> events, Consumer<ReportDamage> damage) throws IOException {
             for (var file : files) {
                 var committed = new WeekStore.CommittedFile(WeekStore.snapshotFile(root, file.name()), file.size());

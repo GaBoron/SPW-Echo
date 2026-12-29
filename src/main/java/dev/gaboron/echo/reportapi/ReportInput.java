@@ -12,6 +12,9 @@ public interface ReportInput {
     LocalDate end();
     ZoneId calendarZone();
 
+    /** Settled measurements, or empty coverage for legacy and event-only inputs. */
+    default ReportAudio audio() { return ReportAudio.empty(0); }
+
     /**
      * Reads all committed events in weekly file order, including events outside the edition period.
      * Both callbacks run synchronously. This method can be called more than once during calculation.

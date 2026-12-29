@@ -1,5 +1,7 @@
 package dev.gaboron.echo;
 
+import com.google.gson.Gson;
+import dev.gaboron.echo.reportapi.ReportAudio;
 import dev.gaboron.echo.reportapi.ReportArtwork;
 import dev.gaboron.echo.reportapi.ReportArtworkProgram;
 import dev.gaboron.echo.reportapi.ReportCoverMotion;
@@ -23,6 +25,7 @@ import static java.nio.file.StandardOpenOption.*;
 /** Creates and saves local collectibles on a single background worker. */
 public final class ReportService {
     private static final System.Logger LOG = System.getLogger(ReportService.class.getName());
+    private static final Gson JSON = new Gson();
     private static final long NEVER = Long.MAX_VALUE;
     private static final long ERROR_RETRY = Duration.ofMinutes(5).toMillis();
     private static final String REPORT_SUFFIX = ".report";
@@ -624,13 +627,26 @@ public final class ReportService {
 
     private record History(ReportStatistics stats, int damage, CoverTier tier) {}
 
+    private static ReportAudio readAudio(Properties data, long listeningMs) {
+        try {
+            var audio = JSON.fromJson(data.getProperty("audioV1"), ReportAudio.class);
+            if (audio != null && audio.listeningMs() == listeningMs) return audio;
+        } catch (RuntimeException malformed) {
+            // Optional analysis must never make an existing collectible unreadable.
+        }
+        return ReportAudio.empty(listeningMs);
+    }
+
     private static History scan(ReportEdition edition, WeekStore store, List<WeekStore.CommittedFile> files) throws IOException {
         var eligibility = new ReportStatistics(edition, store.calendarZone);
-        var stats = new ReportStatistics(edition, store.calendarZone);
+        var audio = AudioMeasurements.load(store.root);
+        var stats = new ReportStatistics(edition, store.calendarZone, audio);
+        long until = edition.end().atStartOfDay(store.calendarZone).toInstant().toEpochMilli();
         var seen = new HashSet<String>();
         int[] damage = {0};
         var input = ReportHistory.capture(files, store.root).input(edition, store.calendarZone, store.root);
         input.readEvents(event -> {
+            if (event.type().equals("track.snapshot") && event.utcMillis() < until) audio.snapshot(event);
             if (event.type().equals("play.interval") && seen.add(event.id())) eligibility.accept(event);
         }, ignored -> {});
         seen.clear();
@@ -709,6 +725,7 @@ public final class ReportService {
         var report = snapshot.report();
         var data = new Properties();
         data.setProperty("schema", "5");
+        data.setProperty("audioV1", JSON.toJson(report.audio()));
         data.setProperty("coverTier", report.coverTier().name());
         if (report.release() != null) {
             data.setProperty("resourceVersion", report.release().version());
@@ -752,12 +769,13 @@ public final class ReportService {
         boolean pinned = !ready || "5".equals(schema) || data.containsKey("programResult");
         var resource = pinned && data.containsKey("resourceVersion")
                 ? new ReportRelease(id, data.getProperty("resourceVersion"), data.getProperty("resourceSha256", "")) : null;
+        long listeningMs = Long.parseLong(data.getProperty("listeningMs"));
         var report = new ListeningReport(id, LocalDate.parse(data.getProperty("start")), LocalDate.parse(data.getProperty("end")),
                 ZoneId.of(data.getProperty("zone")), Instant.parse(data.getProperty("generatedAt")),
-                Long.parseLong(data.getProperty("listeningMs")), Long.parseLong(data.getProperty("playerActivityMs")),
+                listeningMs, Long.parseLong(data.getProperty("playerActivityMs")),
                 Long.parseLong(data.getProperty("playsStarted")), Integer.parseInt(data.getProperty("activeDays")),
                 Integer.parseInt(data.getProperty("tracksHeard")), Integer.parseInt(data.getProperty("damagedFrames")),
-                tier, resource, data.getProperty("programResult"));
+                tier, resource, data.getProperty("programResult"), readAudio(data, listeningMs));
         var history = data.getProperty("history");
         return new Saved(report, history == null ? null : ReportHistory.decode(history));
     }

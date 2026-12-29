@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 import time
 from collections import OrderedDict, defaultdict
 from pathlib import Path
@@ -284,6 +285,22 @@ def lookup(db, root, path, checkpoint, export, pacer=None):
 
 
 def scan(db, data, root, checkpoint, export=False):
+    if export:
+        write_measurements(db, data, root, checkpoint, sys.stdout, export=True)
+        return
+    # Publish only complete scans, including an empty snapshot after history removal.
+    stream = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=data, prefix="analysis-", delete=False)
+    pending = Path(stream.name)
+    try:
+        with stream as output:
+            write_measurements(db, data, root, checkpoint, output, export=False)
+            checkpoint()
+        pending.replace(data / "analysis.ndjson")
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def write_measurements(db, data, root, checkpoint, output, export):
     matches = candidates(data, checkpoint)
     if not matches:
         return
@@ -294,12 +311,13 @@ def scan(db, data, root, checkpoint, export=False):
         except OSError:
             print("skipped unavailable file", file=sys.stderr)
             continue
-        if export and result:
+        if result:
             for resource in resources:
                 print(
                     json.dumps(
                         {"resource": resource, "locationFingerprint": location, "measured": result}
-                    )
+                    ),
+                    file=output,
                 )
 
 

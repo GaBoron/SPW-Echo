@@ -10,6 +10,7 @@ import java.util.Set;
 
 final class ReportStatistics {
     private final ReportEdition edition;
+    private final AudioMeasurements audio;
     private final ZoneId zone;
     private final long from;
     private final long until;
@@ -21,6 +22,11 @@ final class ReportStatistics {
     private boolean hasPlayback;
 
     ReportStatistics(ReportEdition edition, ZoneId zone) {
+        this(edition, zone, new AudioMeasurements());
+    }
+
+    ReportStatistics(ReportEdition edition, ZoneId zone, AudioMeasurements audio) {
+        this.audio = audio;
         this.edition = edition;
         this.zone = zone;
         from = edition.start().atStartOfDay(zone).toInstant().toEpochMilli();
@@ -71,6 +77,7 @@ final class ReportStatistics {
         }
         if (duration > 0) {
             listening += duration;
+            audio.listen(event.resource(), duration);
             long first = Math.max(from, start);
             long last = Math.max(first, Math.min(end, until) - 1);
             observed(event.resource(), first, last);
@@ -121,6 +128,6 @@ final class ReportStatistics {
     ListeningReport finish(Instant generatedAt, int damage, CoverTier tier) {
         if (!hasPlayback && playerActivity == 0 && playsStarted == 0) return null;
         return new ListeningReport(edition.id(), edition.start(), edition.end(), zone, generatedAt,
-                listening, playerActivity, playsStarted, activeDays.size(), tracks.size(), damage, tier, null);
+                listening, playerActivity, playsStarted, activeDays.size(), tracks.size(), damage, tier, null, null, audio.summarize(listening));
     }
 }
