@@ -1,7 +1,6 @@
 package dev.gaboron.echo.annual
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -10,138 +9,149 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.*
 import dev.gaboron.echo.reportapi.LocalReportPageEntrance
-import kotlin.math.sqrt
+import kotlin.math.min
 
-private val ink = Color(0xFF1D1B19)
-private val orange = Color(0xFFFF8C21)
-private val pale = Color(0xFFFFB56D)
+internal val ink = Color(0xFF1D1B19)
+internal val orange = Color(0xFFFF922D)
+internal val paper = Color(0xFFFCFAF7)
+internal val stone = Color(0xFFF0ECE6)
 
 @Composable
-internal fun AnnualPage(index: Int, sheet: Sheet) {
+internal fun AnnualPage(index: Int, sheet: Sheet, images: List<ImageBitmap?>) {
     val animate = LocalReportPageEntrance.current
-    val motion = remember(animate) { Animatable(if (animate) 0f else 1f) }
-    LaunchedEffect(motion) { if (animate) motion.animateTo(1f, tween(960)) }
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFFFCFAFA))) {
-        val u = minOf(maxWidth.value / 540, maxHeight.value / 960)
-        val record = sheet.rows.isNotEmpty() || sheet.bars.size == 12 && sheet.section != "Months"
-        Canvas(Modifier.fillMaxSize()) {
-            val s = size.width / 540
-
-            val chart = sheet.bars.isNotEmpty()
-            val x = when {
-                record -> 353f
-                chart -> 194f
-                else -> 272f
-            } * s
-            val y = (300 + 62 * (1 - motion.value)) * s
-            val radius = (135 + 34 * motion.value) * s
-            drawRoundRect(Color(0xFFF1EEEA), Offset(16 * s, 16 * s), Size(x - 16 * s, 928 * s), CornerRadius(50 * s))
-            clipRect(right = x) {
-                drawCircle(Brush.radialGradient(
-                    0f to orange, .52f to pale, 1f to Color(0x00FF9021),
-                    center = Offset(x, y), radius = radius * 1.32f
-                ), radius * 1.32f, Offset(x, y))
-            }
-            clipRect(left = x + s) {
-                drawCircle(Brush.verticalGradient(listOf(pale, orange), y - radius, y + radius),
-                    radius, Offset(x, y))
-            }
-            if (record) {
-                clipRect(left = x + s) {
-                    repeat(14) { i ->
-                        drawCircle(ink.copy(alpha = .28f), radius * (.34f + .045f * i),
-                            Offset(x, y), style = androidx.compose.ui.graphics.drawscope.Stroke(s))
-                    }
-                    drawCircle(ink, radius * .27f, Offset(x, y))
-                    drawCircle(Color.White, radius * .045f, Offset(x, y))
+    val motion = remember(animate, sheet) { Animatable(if (animate) 0f else 1f) }
+    val duration = when (sheet.section) {
+        "Days", "Hours", "Seasons", "2026" -> 1550
+        "Artists", "Tracks", "Albums" -> 1330
+        else -> 1100
+    }
+    LaunchedEffect(motion) {
+        if (animate) motion.animateTo(1f, tween(duration, easing = LinearEasing))
+    }
+    val background = when (sheet.section) {
+        "Hours", "Artists", "Finale", "Replay" -> ink
+        "Peak", "2026" -> orange
+        "Months", "Albums", "Reunion", "Quarters" -> stone
+        else -> paper
+    }
+    val page = remember(sheet, motion, images) {
+        Layout(sheet, images, if (background == ink) paper else ink) { motion.value }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(background)) {
+        val scale = min(constraints.maxWidth / 540f, constraints.maxHeight / 960f)
+        CompositionLocalProvider(LocalDensity provides Density(scale, 1f)) {
+            with(page) {
+                when {
+                    sheet.rows.isNotEmpty() -> Ranking()
+                    sheet.section == "Hours" -> Clock()
+                    sheet.section == "Days" -> Calendar()
+                    sheet.section == "Week" -> Week()
+                    sheet.section == "Months" || sheet.section == "Quarters" -> Columns()
+                    sheet.bars.isNotEmpty() -> Single()
+                    else -> Poster()
                 }
-            } else if (chart) {
-                val n = if (sheet.bars.size == 365) 52 else sheet.bars.size
-                for (i in 0..n) {
-                    val angle = Math.PI * i / n
-                    val vector = Offset(kotlin.math.sin(angle).toFloat(), kotlin.math.cos(angle).toFloat())
-                    val center = Offset(x, y)
-                    drawLine(ink, center + vector * (radius + 9 * s),
-                        center + vector * (radius + (if (i % 3 == 0) 28 else 18)*s), 2 * s)
-                }
+                text(sheet.section, 44, 45, 26)
+                text((index + 1).toString().padStart(2, '0'), 452, 48, 21, 55)
+                if (sheet.section != "2026") text("2026   /   Annual", 45, 892, 18)
             }
         }
-        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
-            @Composable
-            fun label(text: String, x: Int, y: Int, size: Int, weight: FontWeight, lines: Int = 1,
-                      width: Int = 480 - x, extra: Modifier = Modifier) {
-                BasicText(text.replace('\n', ' '),
-                    Modifier.offset((x * u).dp, (y * u).dp).width((width * u).dp).then(extra),
-                    style = TextStyle(color = ink, fontSize = (size * u).sp, lineHeight = (size*1.28f * u).sp,
-                        fontWeight = weight),
-                    maxLines = lines, overflow = TextOverflow.Ellipsis)
-            }
-            label(sheet.section, 52, 52, 28, FontWeight.Bold)
-            label((index + 1).toString().padStart(2, '0'), 450, 55, 21, FontWeight.Bold, width = 60)
-            val recordWidth = if (record) 305f else 475f
-            val large = (recordWidth / sheet.number.length / .65f).toInt().coerceAtMost(168)
-            label(sheet.number, 46, 295 - (large * .65f).toInt(), large, FontWeight.Black,
-                width = 486, extra = Modifier.graphicsLayer {
-                    translationX = (motion.value - 1) * 42 * u * density
-                    alpha = motion.value
-                })
-            label(sheet.unit, 54, 444, 26, FontWeight.Bold)
-            val list = sheet.rows.isNotEmpty()
-            val detail = Modifier.graphicsLayer {
-                alpha = (motion.value * 1.5f - .5f).coerceIn(0f, 1f)
-                translationY = (1 - alpha) * 24 * u * density
-            }
-            label(sheet.headline, 52, if (list) 516 else 530, if (list) 32 else 35,
-                FontWeight.Bold, if (list) 1 else 2, extra = detail)
-            label(sheet.note, 53, if (list) 570 else 643, 21, FontWeight.Normal, 2, extra = detail)
-            sheet.rows.forEachIndexed { i, row ->
-                label("0${i + 1}", 53, 646 + 46*i, 18, FontWeight.Bold, width = 42, extra = detail)
-                label(row, 98, 642 + 46*i, 23, FontWeight.Medium, width = 393, extra = detail)
-            }
-            if (sheet.bars.isNotEmpty()) {
-                if (record) label("每月收听时长", 54, 703, 16, FontWeight.Medium, extra = detail)
-                Canvas(Modifier.offset((54 * u).dp, (730 * u).dp).size((432 * u).dp, (116 * u).dp)) {
-                    val peak = sheet.bars.max().coerceAtLeast(1)
-                    val calendar = sheet.bars.size > 24
-                    val step = size.width / if (calendar) 53 else sheet.bars.size
-                    sheet.bars.forEachIndexed { i, ms ->
-                        val progress = (motion.value * 1.5f - .5f * i / sheet.bars.size).coerceIn(0f, 1f)
-                        val ratio = progress * ms.toFloat() / peak
-                        if (calendar) {
-                            val center = Offset((i / 7 + .5f) * step, size.height*.25f + (i % 7 + .5f) * step)
-                            drawCircle(if (ms > 0) orange else ink.copy(.22f),
-                                step * (.16f + .31f * sqrt(ratio)), center)
-                        } else {
-                            val h = maxOf(size.height * ratio, size.height * .025f)
-                            drawRoundRect(if (ms == peak) orange else if (ms == 0L) ink.copy(.18f) else ink,
-                                Offset((i + .14f) * step, size.height - h), Size(step * .72f, h),
-                                CornerRadius(step * .12f))
-                        }
-                    }
+    }
+}
+
+internal class Layout(
+    val sheet: Sheet, val images: List<ImageBitmap?>, val fg: Color, private val time: () -> Float
+) {
+    fun progress(delay: Float = 0f, span: Float = 1f - delay) =
+        FastOutSlowInEasing.transform(((time() - delay) / span).coerceIn(0f, 1f))
+
+    fun enter(delay: Float, x: Int = 0, y: Int = 24) = Modifier.graphicsLayer {
+        alpha = progress(delay, min(.52f, 1 - delay))
+        translationX = x * density * (1 - alpha)
+        translationY = y * density * (1 - alpha)
+    }
+
+    @Composable
+    fun text(value: String, x: Int, y: Int, size: Int, width: Int = 496 - x, lines: Int = 1,
+             color: Color = fg, effect: Modifier = Modifier, bold: Boolean = true) {
+        BasicText(value.replace('\n', ' '), Modifier.offset(x.dp, y.dp).width(width.dp).then(effect),
+            style = TextStyle(color = color, fontSize = size.sp, lineHeight = (size * 1.24f).sp,
+                fontWeight = when {
+                    !bold -> FontWeight.Normal
+                    size >= 70 -> FontWeight.Black
+                    else -> FontWeight.Bold
+                }), maxLines = lines, overflow = TextOverflow.Ellipsis)
+    }
+
+    @Composable
+    fun number(x: Int, y: Int, width: Int, limit: Int, effect: Modifier = enter(0f)) {
+        val size = min(limit, (width / (.66f * sheet.number.length)).toInt())
+        text(sheet.number, x, y, size, width, effect = effect)
+    }
+
+    @Composable
+    fun caption(y: Int) {
+        text(sheet.headline, 44, y, 34, lines = 2, effect = enter(.28f))
+        text(sheet.note, 45, y + 98, 21, lines = 2, effect = enter(.43f), bold = false)
+    }
+
+    @Composable
+    fun art(block: DrawScope.() -> Unit) {
+        Canvas(Modifier.fillMaxSize()) {
+            scale(size.width / 540, size.height / 960, Offset.Zero, block)
+        }
+    }
+}
+
+@Composable
+internal fun Layout.Poster() {
+    when (sheet.section) {
+        "Annual" -> {
+            art {
+                val p = progress(0f, .8f)
+                val center = Offset(268f, 364 + 135 * (1 - p))
+                drawCircle(Brush.verticalGradient(listOf(Color(0xFFFFBB72), orange), 160f, 580f), 205f, center)
+                clipRect(right = 268f) {
+                    drawRoundRect(stone, Offset(16f, 100f), Size(306f, 755f), CornerRadius(56f))
+                    drawCircle(Brush.radialGradient(listOf(orange, Color.Transparent), center, 246f), 246f, center)
                 }
             }
-            val axis = when (sheet.bars.size) {
-                4 -> listOf("Q1", "Q2", "Q3", "Q4")
-                7 -> "一二三四五六日".map { it.toString() }
-                12 -> (1..12).map { it.toString() }
-                24 -> (0..23).map { if (it % 4 == 0) "${it}h" else "" }
-                365 -> (1..12).map { it.toString() }
-                else -> emptyList()
+            number(36, 236, 474, 193, enter(.12f, -82, 0))
+            text(sheet.unit, 47, 493, 32)
+            caption(635)
+        }
+        "Peak" -> {
+            art {
+                val p = progress()
+                clipRect(top = 99f) {
+                    repeat(15) { i ->
+                        val r = (i + 1) * 23f
+                        drawArc(ink, -90f, 360 * p, false, Offset(397 - r, 325 - r),
+                            Size(2 * r, 2 * r), style = Stroke(1.4f))
+                    }
+                }
+                drawCircle(paper, 220 * progress(.08f), Offset(251f, 373f))
             }
-            axis.forEachIndexed { i, value ->
-                if (value.isNotEmpty()) label(value, 54 + ((i + .5) * 432 / axis.size).toInt() - 5 * value.length,
-                    850, 16, FontWeight.Medium, width = 36)
+            text(sheet.unit, 143, 264, 29, effect = enter(.24f))
+            number(96, 335, 350, 122, enter(.33f))
+            caption(678)
+        }
+        else -> {
+            art {
+                repeat(10) { i ->
+                    val p = progress(i * .04f)
+                    drawCircle(if (i % 2 == 0) ink else orange, (340 - 31 * i) * p, Offset(270f, 924f))
+                }
             }
-            label("2026   /   Annual", 54, 888, 19, FontWeight.Bold)
+            number(36, 116, 473, 148, enter(.02f, 0, -60))
+            text(sheet.unit, 46, 308, 28)
+            caption(402)
         }
     }
 }

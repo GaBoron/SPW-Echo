@@ -10,7 +10,7 @@ import java.time.temporal.ChronoUnit
 import java.util.function.Consumer
 import kotlin.math.roundToLong
 
-class AnnualReport : ReportProgram {
+class AnnualReport : ReportArtworkProgram {
     override fun calculate(input: ReportInput): ByteArray {
         val year = ListeningYear(input)
         val collect = Consumer<ReportEvent>(year::accept)
@@ -24,7 +24,7 @@ class AnnualReport : ReportProgram {
     fun encode(sheets: List<Sheet>): ByteArray {
         val buffer = ByteArrayOutputStream()
         DataOutputStream(buffer).use { out ->
-            out.writeInt(1)
+            out.writeInt(2)
             out.writeInt(sheets.size)
             for (sheet in sheets) {
                 out.writeUTF(sheet.section)
@@ -36,28 +36,51 @@ class AnnualReport : ReportProgram {
                 sheet.rows.forEach(out::writeUTF)
                 out.writeInt(sheet.bars.size)
                 sheet.bars.forEach(out::writeLong)
+                out.writeInt(sheet.art.size)
+                for (ref in sheet.art) {
+                    out.writeUTF(ref.artist)
+                    out.writeUTF(ref.recording)
+                    out.writeInt(ref.resources.size)
+                    ref.resources.forEach(out::writeUTF)
+                }
             }
         }
         return buffer.toByteArray()
     }
 
     fun decode(result: ByteArray) = DataInputStream(result.inputStream()).use { stream ->
-        require(stream.readInt() == 1)
+        val schema = stream.readInt()
+        require(schema in 1..2)
         fun size(limit: Int) = stream.readInt().also { require(it in 0..limit) }
         List(size(32)) {
             Sheet(stream.readUTF(), stream.readUTF(), stream.readUTF(), stream.readUTF(), stream.readUTF(),
-                List(size(5)) { stream.readUTF() }, LongArray(size(366)) { stream.readLong() })
+                List(size(5)) { stream.readUTF() }, LongArray(size(366)) { stream.readLong() },
+                if (schema == 1) emptyList() else List(size(5)) {
+                    ArtRef(stream.readUTF(), stream.readUTF(), List(size(3)) { stream.readUTF() })
+                })
         }.also { require(stream.available() == 0) }
     }
 
-    override fun pages(result: ByteArray) = decode(result).mapIndexed { index, sheet ->
-        ReportPage { AnnualPage(index, sheet) }
+    override fun prepareArtwork(result: ByteArray, artwork: ReportArtwork) {
+        val pictures = AnnualPictures(artwork)
+        decode(result).forEach { sheet -> sheet.art.forEach { pictures.get(it) } }
+    }
+
+    override fun pages(result: ByteArray) = pages(result, ReportArtwork.NONE)
+
+    override fun pages(result: ByteArray, artwork: ReportArtwork): List<ReportPage> {
+        val pictures = AnnualPictures(artwork)
+        return decode(result).mapIndexed { index, sheet ->
+            val images = sheet.art.map(pictures::get)
+            ReportPage { AnnualPage(index, sheet, images) }
+        }
     }
 }
 
 class Sheet(
     val section: String, val number: String, val unit: String, val headline: String, val note: String,
-    val rows: List<String> = emptyList(), val bars: LongArray = longArrayOf()
+    val rows: List<String> = emptyList(), val bars: LongArray = longArrayOf(),
+    val art: List<ArtRef> = emptyList()
 )
 
 internal class TrackTime {

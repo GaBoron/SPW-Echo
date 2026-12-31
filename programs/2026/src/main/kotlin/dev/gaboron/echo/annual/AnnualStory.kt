@@ -29,14 +29,15 @@ private fun ListeningYear.rankings() = buildList {
     add(Sheet("Tracks", tracks.size.toString(), "首不同的歌",
         if (tracks.size == 1) "这一首，独占歌单" else "听得最久的几首歌",
         if (share >= 50) "第一首就占了全年收听的 $share%" else "按累计收听时长排列",
-        top.take(5).map { "${it.value.ms.duration()}    ${title(it.key)}" }))
+        top.take(5).map { "${it.value.ms.duration()}    ${title(it.key)}" },
+        art = top.take(5).map { cover(it.key) }))
     add(Sheet("On repeat", time.days.size.toString(), "天听过这首歌", title(leader),
-        listOf("累计 ${time.ms.duration()}", credit).filter(String::isNotBlank).joinToString("  ·  "), bars = time.months))
+        listOf("累计 ${time.ms.duration()}", credit).filter(String::isNotBlank).joinToString("  ·  "), bars = time.months, art = listOf(cover(leader))))
     val (repeatId, replay) = top.maxBy { it.value.plays.size }
     if (replay.plays.size > 1) {
         add(Sheet("Replay", replay.plays.size.toString(), "次播放", title(repeatId),
             if (repeatId == leader) "听得最久，也是播放次数最多的一首"
-            else "播放次数最多的一首，分布在 ${replay.days.size} 天里", bars = replay.months))
+            else "播放次数最多的一首，分布在 ${replay.days.size} 天里", bars = replay.months, art = listOf(cover(repeatId))))
     }
     val gap = top.asSequence().flatMap { (id, track) ->
         track.days.zipWithNext { a, b -> Triple(id, a, b) }
@@ -45,7 +46,7 @@ private fun ListeningYear.rankings() = buildList {
         val (id, a, b) = gap
         val distance = ChronoUnit.DAYS.between(a, b)
         if (distance >= 7) add(Sheet("Reunion", distance.toString(), "天后，又听见", title(id),
-            "${a.label()}  →  ${b.label()}", bars = tracks.getValue(id).months))
+            "${a.label()}  →  ${b.label()}", bars = tracks.getValue(id).months, art = listOf(cover(id))))
     }
     val soundtrack = (0..3).mapNotNull { q ->
         val best = top.maxBy { it.value.quarter(q) }
@@ -56,7 +57,8 @@ private fun ListeningYear.rankings() = buildList {
         add(Sheet("Seasons", distinct.toString(), "首季度代表曲",
             if (distinct == 1) "每季榜首都是它" else "每一季，都有自己的旋律",
             "每季累计听得最久的一首",
-            soundtrack.map { (q, id) -> "${q * 3 + 1}–${q * 3 + 3} 月    ${title(id)}" }))
+            soundtrack.map { (q, id) -> "${q * 3 + 1}–${q * 3 + 3} 月    ${title(id)}" },
+            art = soundtrack.map { cover(it.second) }))
     }
     if (tracks.size > 1 && days.size > 1) {
         val returning = top.count { it.value.days.size > 1 }
@@ -64,20 +66,35 @@ private fun ListeningYear.rankings() = buildList {
         add(Sheet("Encore", returning.toString(), "首歌在不同日子响起",
             if (returning > 0) title(regular.key) else "每天都换一份歌单",
             if (returning > 0) "出现天数最多，陪你度过 ${regular.value.days.size} 天"
-            else "每首歌都只在一天里出现过", bars = regular.value.months))
+            else "每首歌都只在一天里出现过",
+            bars = if (returning > 0) regular.value.months else months,
+            art = if (returning > 0) listOf(cover(regular.key)) else emptyList()))
     }
     val performers = sortedMapOf<String, Long>()
     val albums = sortedMapOf<String, Long>()
+    val recordings = mutableMapOf<String, String>()
+    val covers = mutableMapOf<String, MutableList<String>>()
     for ((id, track) in top) {
-        for (artist in artists(id)) performers.merge(artist, track.ms, Long::plus)
+        for (artist in artists(id)) {
+            performers.merge(artist, track.ms, Long::plus)
+            field(id, "title")?.let { recordings.putIfAbsent(artist, it) }
+        }
         val album = field(id, "album") ?: continue
         val by = field(id, "albumArtistsRaw")
-        albums.merge(if (by == null) album else "$album · $by", track.ms, Long::plus)
+        val name = if (by == null) album else "$album · $by"
+        albums.merge(name, track.ms, Long::plus)
+        val candidates = covers.getOrPut(name) { mutableListOf() }
+        if (candidates.size < 3 && id.startsWith("spw:")) candidates.add(id)
     }
     fun chart(section: String, totals: Map<String, Long>, unit: String, heading: String, note: String) {
         if (totals.isEmpty()) return
+        val ranked = totals.entries.sortedByDescending { it.value }.take(5)
         add(Sheet(section, totals.size.toString(), unit, heading, note,
-            totals.entries.sortedByDescending { it.value }.take(5).map { "${it.value.duration()}    ${it.key}" }))
+            ranked.map { "${it.value.duration()}    ${it.key}" },
+            art = ranked.map { (name, _) ->
+                if (section == "Artists") ArtRef(name, recordings[name].orEmpty())
+                else ArtRef(resources = covers.getValue(name))
+            }))
     }
     chart("Artists", performers, "个艺人署名", "最常听的声音", "合唱曲目为每位已标注的艺人计时")
     chart("Albums", albums, "张有记录的专辑", "停留最久的专辑", "按专辑名与专辑艺人归集")
@@ -112,7 +129,7 @@ internal fun ListeningYear.story() = buildList {
         val date = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
         add(Sheet(if (firstPage) "Opening" else "Finale", "${date.monthValue}.${date.dayOfMonth}",
             if (firstPage) "最早的收听记录" else "最后的收听记录", title(id),
-            artists(id).joinToString("、").ifBlank { date.label() }, bars = tracks.getValue(id).months))
+            artists(id).joinToString("、").ifBlank { date.label() }, bars = tracks.getValue(id).months, art = listOf(cover(id))))
     }
     bookend(true)
     val count = days.size

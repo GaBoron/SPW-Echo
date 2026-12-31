@@ -7,7 +7,7 @@ class AnnualPreview : ReportPreview {
     override fun titles() = listOf("全年时长", "开篇曲", "收听日历", "月份", "季度", "峰值日", "星期",
         "时钟", "单曲榜", "年度单曲", "重播", "重逢", "季度代表曲", "跨日重听", "艺人", "专辑", "年末曲", "尾声")
 
-    override fun typical(period: ReportInput) = sample(period, 20)
+    override fun typical(period: ReportInput) = sample(period, 20).copy(artwork = SampleArt)
 
     override fun variants(period: ReportInput, typical: PreviewData, result: ByteArray): List<PageVariant> {
         val program = AnnualReport()
@@ -27,9 +27,11 @@ class AnnualPreview : ReportPreview {
             val alternative = program.decode(program.calculate(input)).associateBy { it.section }
             val pages = main.indices.filter { main[it].section in sections && main[it].section in alternative }
             val aligned = main.map { alternative[it.section] ?: it }
-            return PageVariant(label, pages.map { it + 1 }.toSet(), PreviewData(result = program.encode(aligned)))
+            return PageVariant(label, pages.map { it + 1 }.toSet(), PreviewData(result = program.encode(aligned), artwork = SampleArt))
         }
         return listOf(
+            PageVariant("没有本地图片", main.indices.filter { main[it].art.isNotEmpty() }.map { it + 1 }.toSet(),
+                PreviewData(result = result)),
             variant("不同的季度代表曲", sample(period, 17), "Seasons"),
             variant("双休日与工作日各半", pair(period, false), "Week", "Encore", "2026", "Annual", "Opening"),
             variant("混合记录", pair(period, true), "Annual"),
@@ -79,7 +81,7 @@ class AnnualPreview : ReportPreview {
                 val key = "sample-${events.size}"
                 val duration = if (daily && song != 0) 120000L else (90 + song * 29) * 1000L
                 events += ReportEvent(time, 0, period.calendarZone().id, 0, key, 1L,
-                    "listen.host_backfill", "preview", null, if (anonymous) null else name, key,
+                    "listen.host_backfill", "preview", null, if (anonymous) null else "spw:sample-$song", key,
                     mapOf("elapsedMs" to duration.toString(), "title" to name, "performingArtists" to artists[song],
                         "album" to "第 ${song + 1} 号公路"), null, null)
             }

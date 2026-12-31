@@ -60,4 +60,32 @@ public class AnnualReportTest implements ReportInput {
         assertEquals("2", sheet("Artists").getNumber());
         assertEquals("2", sheet("Replay").getNumber());
     }
+
+    @Test public void artworkFollowsRankAndRetriesAnotherSongOnTheSameAlbum() {
+        for (int i = 0; i < 2; i++) {
+            long at = start().plusDays(i).atStartOfDay(calendarZone()).toInstant().toEpochMilli();
+            events.add(new ReportEvent(at, 0, calendarZone().getId(), 28800,
+                "host-" + i, 1, "listen.host", "fixture", null, "spw:" + i, "r" + i,
+                Map.of("elapsedMs", i == 0 ? "20000" : "10000", "title", "Song " + i,
+                    "performingArtists", "A", "album", "Record"), null, null));
+        }
+        var result = report.calculate(this);
+        var covers = new ArrayList<String>();
+        var artists = new ArrayList<ReportArtwork.Artist>();
+        var artwork = new ReportArtwork() {
+            public Picture trackCover(String resource) {
+                covers.add(resource);
+                return new Picture(new byte[]{1}, "", "", "", "");
+            }
+            public Picture artistPortrait(Artist artist) {
+                artists.add(artist);
+                return null;
+            }
+        };
+        assertEquals(List.of("spw:0", "spw:1"), sheet("Albums").getArt().getFirst().getResources());
+        report.prepareArtwork(result, artwork);
+        assertEquals(List.of("spw:0", "spw:1"), covers);
+        assertEquals(List.of(new ReportArtwork.Artist("A", "Song 0", "")), artists);
+        assertEquals(report.pages(result).size(), report.pages(result, artwork).size());
+    }
 }
