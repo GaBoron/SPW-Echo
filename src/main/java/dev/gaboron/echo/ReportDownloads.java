@@ -19,7 +19,7 @@ final class ReportDownloads {
     private static final URI CDN_FALLBACK = URI.create("https://fastly.jsdelivr.net/gh/GaBoron/SPW-Echo@reports/");
     private static final URI CONTENTS = URI.create("https://api.github.com/repos/GaBoron/SPW-Echo/contents/");
     private static final int SIGNATURE_BYTES = 64;
-    private static final String PUBLISHER_KEY = "MCowBQYDK2VwAyEAtNxnlhP9WNfLUYwOrrOSPxqU/v3i5AmlpdG9ox9BJI8=";
+    private static final String PUBLISHER_KEY = "MCowBQYDK2VwAyEAcq28EIZg5XffziVTmvBVUPbJB1tLr6KYnOMGMEdUNl8=";
 
     static List<ReportResources.Source> sources(String setting) {
         var sources = new ArrayList<ReportResources.Source>();

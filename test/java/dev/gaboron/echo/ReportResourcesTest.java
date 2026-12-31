@@ -464,8 +464,8 @@ public class ReportResourcesTest {
 
     @Test public void cdnCatalogMustBeSignedByThePublisher() throws IOException {
         byte[] signed = Base64.getDecoder().decode(
-                "j1Help1VSuRjtdx9HLoD3F7PQKVXdfoemUGsWG/5vXWEFbKfq4HoAsNYI2UyhAenTCSIVKyoCvTwJPnBzJFrB"
-                + "mVjaG8tcmVwb3J0cy12MQ0KI3BlcmlvZAkyMDI3LTAxDQojcGVyaW9kCTIwMjcNCg==");
+                "KL6OT/qU8WGBS4QNZM+dL6vWZtILyTUwg7w2IF0bs8/dpNSFKrVn9bSgJ+uVSMMzYfTRvHtbFSbPsDigpvJ6A2Vj"
+                + "aG8tcmVwb3J0cy12MQ0KI3BlcmlvZAkyMDI3LTAxDQojcGVyaW9kCTIwMjcNCg==");
         assertEquals("echo-reports-v1\r\n#period\t2027-01\r\n#period\t2027\r\n",
                 new String(ReportDownloads.verifyIndex(signed), StandardCharsets.UTF_8));
         signed[signed.length - 4] ^= 1;
