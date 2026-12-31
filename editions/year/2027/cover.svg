@@ -1,0 +1,51 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="540" height="960" viewBox="0 0 540 960">
+  <title>2027 Annual</title>
+  <rect width="540" height="960" fill="#f4e9d4"/>
+  <g fill="#191815">
+    <path id="two" d="M40 103a54 54 0 1 1 93 37l-38 39h53v31H39v-26l68-68a20 20 0 1 0-34-13Z"/>
+    <path fill-rule="evenodd" d="M217 49a55 55 0 0 1 55 55v53a55 55 0 0 1-110 0v-53a55 55 0 0 1 55-55Z M217 82a21 21 0 0 0-21 21v55a21 21 0 0 0 42 0v-55a21 21 0 0 0-21-21Z"/>
+    <use xlink:href="#two" x="246"/>
+    <path d="M401 51h102v26l-62 133h-38l61-126h-63Z"/>
+    <rect x="40" y="226" width="462" height="4"/>
+    <text x="39" y="272" font-family="Helvetica" font-size="42" font-weight="bold">Annual</text>
+    <circle cx="407" cy="259" r="13" fill="#dc3721"/>
+    <circle cx="448" cy="259" r="13" fill="#13539a"/>
+    <circle cx="489" cy="259" r="13" fill="#f8b913"/>
+  </g>
+  <g fill="#191815">
+    <circle cx="394" cy="414" r="100" fill="#dc3721"/>
+    <path d="M40 516a174 174 0 0 1 348 0Z"/>
+    <g fill="none" stroke="#f4e9d4" stroke-width="2.5">
+      <path d="M63 516a151 151 0 0 1 151-151"/>
+      <path d="M76 516a138 138 0 0 1 138-138"/>
+      <path d="M89 516a125 125 0 0 1 125-125"/>
+    </g>
+    <path d="M40 516h348a174 174 0 0 1-348 0" fill="#f8b913"/>
+    <circle cx="214" cy="516" r="62" fill="#dc3721"/>
+    <path d="M152 516h124a62 62 0 0 1-124 0"/>
+    <circle cx="214" cy="516" r="9" fill="#f4e9d4"/>
+    <path d="M423 298h6v81h-6Z"/>
+    <circle cx="426" cy="379" r="20"/>
+    <path d="M426 388v51l-96 96" stroke="#191815" fill="none" stroke-width="10"/>
+    <path d="M383 482l-34 34" stroke="#f4e9d4" stroke-width="10"/>
+    <path d="M347 518l-40 40" stroke="#191815" stroke-width="25"/>
+    <path fill="#13539a" d="M388 516h114v264H388Z"/>
+    <circle cx="445" cy="577" r="34"/>
+    <circle cx="445" cy="660" r="23" fill="#f8b913"/>
+    <circle cx="445" cy="731" r="15"/>
+    <path d="M40 690h348v90H40Z"/>
+    <path stroke="#f4e9d4" stroke-width="10" d="M199 757v-15m20 15v-28m20 28v-44m20 44v-31m20 31v-13m20 13v-23m20 23v-37m20 37v-26m20 26v-14"/>
+    <path fill="#dc3721" d="M40 690h130v190H40Z"/>
+    <path d="M65 716v138m40-138v138m40-138v138" stroke="#191815" stroke-width="5"/>
+    <g fill="#f8b913">
+      <circle cx="65" cy="807" r="10"/>
+      <circle cx="105" cy="748" r="10"/>
+      <circle cx="145" cy="784" r="10"/>
+    </g>
+    <path d="M170 779h332v101H170Z" fill="#f4e9d4" stroke="#191815" stroke-width="3"/>
+    <path d="M211 780v100m42-100v100m41-100v100m42-100v100m41-100v100m42-100v100m41-100v100" stroke="#191815" stroke-width="2"/>
+    <path d="M211 778v59m42-59v59m83-59v59m41-59v59m42-59v59" stroke="#191815" stroke-width="20"/>
+    <path d="M40 879h463v11H40Z"/>
+    <path d="M170 890h166v26H170Z" fill="#13539a"/>
+  </g>
+</svg>
