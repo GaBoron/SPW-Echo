@@ -43,6 +43,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -179,29 +181,28 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
 
             val phase = travel.value
             val fullTurn = returning != ReturnMotion.Pages
-            val shape = SaltTheme.shapes.large
-            val currentBounds = { lerp(origin(), destination, travel.value) }
+            val bounds = lerp(origin(), destination, phase)
+            val angle = if (fullTurn) phase * 360f else 0f
+            val clearance = 1f - 0.13f * abs(turnArc(angle / 180f))
+            val scale = bounds.width / destination.width * clearance
+            val shape = SaltTheme.shapes.large.atCardScale(scale)
             val viewport = with(density) { Size(maxWidth.toPx(), maxHeight.toPx()) }
             Box(
                 Modifier
                     .zIndex(2f)
                     .absoluteOffset {
-                        val center = currentBounds().center
+                        val center = bounds.center
                         IntOffset((center.x - destination.width / 2).roundToInt(), (center.y - destination.height / 2).roundToInt())
                     }
                     .size(width, height)
                     .graphicsLayer {
-                        val bounds = currentBounds()
-                        val swing = turnArc(travel.value)
-                        val angle = travel.value * 360f
-                        val clearance = if (fullTurn) 1f - 0.13f * abs(turnArc(angle / 180f)) else 1f
-                        scaleX = bounds.width / destination.width * clearance
+                        scaleX = scale
                         scaleY = bounds.height / destination.height * clearance
                         // One revolution around the vertical axis keeps the mirrored face on its actual back.
-                        rotationY = if (fullTurn) angle else 0f
+                        rotationY = angle
                         cameraDistance = size.width * TRAVEL_CAMERA_PER_PIXEL
                         this.shape = shape
-                        shadowElevation = (12.dp * travel.value + 17.dp * swing).toPx()
+                        shadowElevation = (12.dp * phase + 17.dp * turnArc(phase)).toPx()
                     }
                     .pointerInput(Unit) {
                         // Captures empty areas of the report while leaving its children interactive.
@@ -210,10 +211,8 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
                     .semantics { contentDescription = card.title }
             ) {
                 val playCover = card.dynamic && returning == null && phase == 1f && pageTurns.isEmpty()
-                ReportDeck(card, page, pageTurns, destination.size, currentBounds, viewport,
-                    playCover, returning == null) {
-                    if (fullTurn) travel.value * 360f else 0f
-                }
+                ReportDeck(card, page, pageTurns, destination.size, bounds, viewport, shape,
+                    playCover, returning == null) { angle }
             }
 
             if (phase > 0.86f) {
@@ -238,14 +237,26 @@ internal fun ReportViewer(card: ReportCover, origin: () -> Rect, onClosed: () ->
     }
 }
 
+// Resolve the theme's dp corners before the parent layer scales the entire deck.
+private fun Shape.atCardScale(scale: Float): Shape {
+    if (scale == 1f || scale <= 0f) return this
+    return object : Shape {
+        override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density) =
+            this@atCardScale.createOutline(
+                size, layoutDirection, Density(density.density / scale, density.fontScale)
+            )
+    }
+}
+
 @Composable
 private fun ReportDeck(
     card: ReportCover,
     page: Int,
     turns: List<PageTurn>,
     cardSize: Size,
-    bounds: () -> Rect,
+    rect: Rect,
     viewport: Size,
+    shape: Shape,
     playCover: Boolean,
     enterBody: Boolean,
     deckAngle: () -> Float
@@ -253,11 +264,10 @@ private fun ReportDeck(
     val edgePadding = with(LocalDensity.current) { 12.dp.toPx() }
     Box(Modifier.fillMaxSize()) {
         key(page) {
-            ReportFace(card, page, Modifier, playCover, enterBody, deckAngle)
+            ReportFace(card, page, Modifier, shape, playCover, enterBody, deckAngle)
         }
         for (turn in turns.asReversed()) {
             key(turn) {
-                val rect = bounds()
                 val margin = if (turn.towardLeft) rect.left else viewport.width - rect.right
                 val sideRoom = (margin - rect.width * 0.22f - edgePadding).coerceAtLeast(0f)
                 val endRoom = (minOf(rect.top, viewport.height - rect.bottom) - edgePadding).coerceAtLeast(0f)
@@ -277,7 +287,7 @@ private fun ReportDeck(
                         transformOrigin = TransformOrigin(0.5f, 1f)
                         rotationZ = pose.roll
                     }
-                ReportFace(card, turn.from, fold, playCover = false, enterBody = false) { pose.yaw }
+                ReportFace(card, turn.from, fold, shape, playCover = false, enterBody = false) { pose.yaw }
             }
         }
     }
@@ -359,11 +369,11 @@ private fun ReportFace(
     card: ReportCover,
     page: Int,
     fold: Modifier,
+    shape: Shape,
     playCover: Boolean,
     enterBody: Boolean,
     angle: () -> Float
 ) {
-    val shape = SaltTheme.shapes.large
     Box(
         Modifier.fillMaxSize().then(fold).clip(shape).background(SaltTheme.colors.popup)
             .border(1.dp, SaltTheme.colors.stroke, shape)
