@@ -7,13 +7,14 @@ import dev.gaboron.echo.reportapi.ReportEvent
 import dev.gaboron.echo.reportapi.ReportInput
 
 class FebruaryPreview : ReportPreview {
-    override fun titles() = listOf("二月听歌时长", "有音乐的日子", "新春第一首", "听得最久的歌")
+    override fun titles() = listOf("二月回响", "听歌日历", "昼夜之声", "一路相伴", "新春第一首", "心头曲", "常听的声音", "元宵灯火")
 
     override fun typical(period: ReportInput) = sample(period, false)
 
     override fun variants(period: ReportInput, typical: PreviewData, result: ByteArray) = listOf(
-        PageVariant("空白月份", setOf(1, 2, 3, 4), PreviewData()),
-        PageVariant("跨夜与长曲名", setOf(1, 2, 3, 4), sample(period, true))
+        PageVariant("空白月份", (1..8).toSet(), PreviewData()),
+        PageVariant("跨夜与长曲名", (1..8).toSet(), sample(period, true)),
+        PageVariant("单一艺人", setOf(7), PreviewData(events = typical.events.take(3)))
     )
 
     private fun sample(period: ReportInput, overnight: Boolean): PreviewData {
@@ -39,8 +40,10 @@ class FebruaryPreview : ReportPreview {
                 98, 66, 55, 45, 12, 87, 0, 12, 45, 77, 85, 40, 105, 90)
             minutes.forEachIndexed { index, length ->
                 if (length == 0) return@forEachIndexed
-                listen(index + 1, 17, 0, 5, "如愿", "王菲")
-                listen(index + 1, 17, 5, length - 5, "曲目 $index", "乐队")
+                val hour = listOf(7, 12, 16, 20, 21, 22, 10)[index % 7]
+                listen(index + 1, hour, 0, 5, "如愿", "王菲")
+                val artist = listOf("陈奕迅", "王菲", "孙燕姿", "陈奕迅", "周杰伦")[index % 5]
+                listen(index + 1, hour, 5, length - 5, "曲目 $index", artist)
             }
         }
         return PreviewData(events = events)

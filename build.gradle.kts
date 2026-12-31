@@ -83,11 +83,12 @@ extra["previewPeriod"] = period
 val edition = file("editions/${if (period.length == 4) "year" else "month"}/$period")
 val authoredSources = file("programs/$period/src/main").isDirectory
 val coverSource = file("programs/$period/src/cover")
-val cover = sourceSets.create("cover") {
+// Separate class and service outputs when Studio builds multiple periods concurrently.
+val cover = sourceSets.create("cover" + period.replace("-", "")) {
     java.setSrcDirs(listOf(coverSource.resolve("java")))
     resources.setSrcDirs(listOf(coverSource.resolve("resources")))
 }
-kotlin.sourceSets.named("cover") { kotlin.setSrcDirs(listOf(coverSource.resolve("kotlin"))) }
+kotlin.sourceSets.named(cover.name) { kotlin.setSrcDirs(listOf(coverSource.resolve("kotlin"))) }
 configurations[cover.compileOnlyConfigurationName].extendsFrom(configurations.implementation.get())
 dependencies.add(cover.compileOnlyConfigurationName, sourceSets.main.get().output)
 

@@ -15,6 +15,18 @@ import kotlin.math.roundToLong
 
 internal data class Song(val title: String, val artist: String, val detail: String)
 
+internal data class Artist(val name: String, val millis: Long, val songs: Int)
+internal data class Month(
+    val days: LongArray,
+    val first: Song?,
+    val longest: Song?,
+    val hours: LongArray,
+    val songs: Int?,
+    val artists: List<Artist>,
+    val firstDays: Int,
+    val longestDays: Int,
+)
+
 class FebruaryReport : ReportProgram {
     override fun calculate(input: ReportInput): ByteArray {
         val zone = input.calendarZone()
@@ -22,6 +34,8 @@ class FebruaryReport : ReportProgram {
         val until = input.end().atStartOfDay(zone).toInstant().toEpochMilli()
         val newYear = input.start().withDayOfMonth(6).atStartOfDay(zone).toInstant().toEpochMilli()
         val days = LongArray(28)
+        val hours = LongArray(24)
+        val trackDays = mutableMapOf<String, Int>()
         val totals = mutableMapOf<String, Long>()
         val tags = mutableMapOf<String, MutableMap<String, Pair<Long, String>>>()
         val starts = mutableMapOf<Pair<String, String>, Long>()
@@ -47,9 +61,11 @@ class FebruaryReport : ReportProgram {
                 "play.interval" -> {
                     val begin = e.intervalStart() ?: return@Consumer
                     if (begin >= until || at < from || !intervals.add(e.id())) return@Consumer
-                    e.creditFebruary(begin, from, until, zone) { day, duration ->
+                    e.creditFebruary(begin, from, until, zone) { day, hour, duration ->
+                        hours[hour] += duration
                         days[day] += duration
                         if (id != null) {
+                            trackDays[id] = (trackDays[id] ?: 0) or (1 shl day)
                             totals.merge(id, duration, Long::plus)
                             if (play != null && day >= 5) heard.add(play to id)
                         }
@@ -66,6 +82,19 @@ class FebruaryReport : ReportProgram {
         val longest = totals.entries.minWithOrNull(
             compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key }
         )
+        fun credits(id: String): List<String> {
+            val fields = tags[id].orEmpty()
+            val credit = fields["performingArtists"] ?: fields["artistsRaw"] ?: return emptyList()
+            return credit.second.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        }
+        val artistTotals = mutableMapOf<String, Artist>()
+        for ((id, ms) in totals) {
+            for (name in credits(id)) {
+                val prior = artistTotals[name] ?: Artist(name, 0, 0)
+                artistTotals[name] = Artist(name, prior.millis + ms, prior.songs + 1)
+            }
+        }
+        val leaders = artistTotals.values.sortedWith(compareByDescending<Artist> { it.millis }.thenBy { it.name }).take(3)
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
             fun song(id: String?, detail: String) {
@@ -73,23 +102,45 @@ class FebruaryReport : ReportProgram {
                 if (id == null) return
                 val fields = tags[id].orEmpty()
                 out.writeUTF(fields["title"]?.second ?: "未命名曲目")
-                val artist = fields["performingArtists"] ?: fields["artistsRaw"]
-                out.writeUTF(artist?.second?.lineSequence()?.joinToString("、") ?: "未知艺人")
+                out.writeUTF(credits(id).joinToString("、").ifBlank { "未知艺人" })
                 out.writeUTF(detail)
             }
-            out.writeInt(1)
+            out.writeInt(2)
             days.forEach(out::writeLong)
             val format = DateTimeFormatter.ofPattern("M 月 d 日   HH:mm", Locale.ROOT)
             song(first?.key?.second, first?.let { Instant.ofEpochMilli(it.value).atZone(zone).format(format) }.orEmpty())
             song(longest?.key, durationText(longest?.value ?: 0L))
+            hours.forEach(out::writeLong)
+            out.writeInt(totals.size)
+            out.writeInt(leaders.size)
+            for (artist in leaders) {
+                out.writeUTF(artist.name)
+                out.writeLong(artist.millis)
+                out.writeInt(artist.songs)
+            }
+            out.writeInt((trackDays[first?.key?.second] ?: 0).countOneBits())
+            out.writeInt((trackDays[longest?.key] ?: 0).countOneBits())
         }
         return bytes.toByteArray()
     }
 
     override fun pages(result: ByteArray) = DataInputStream(result.inputStream()).use { input ->
         fun song() = if (input.readBoolean()) Song(input.readUTF(), input.readUTF(), input.readUTF()) else null
-        require(input.readInt() == 1)
-        februaryPages(LongArray(28) { input.readLong() }, song(), song())
+        val version = input.readInt()
+        require(version in 1..2)
+        val days = LongArray(28) { input.readLong() }
+        val first = song()
+        val longest = song()
+        if (version == 1) {
+            februaryPages(Month(days, first, longest, LongArray(24), null, emptyList(), 0, 0))
+        } else {
+            val hours = LongArray(24) { input.readLong() }
+            val songs = input.readInt()
+            val artists = List(input.readInt().also { require(it in 0..3) }) {
+                Artist(input.readUTF(), input.readLong(), input.readInt())
+            }
+            februaryPages(Month(days, first, longest, hours, songs, artists, input.readInt(), input.readInt()))
+        }
     }
 }
 
@@ -101,21 +152,22 @@ internal fun durationText(ms: Long): String = when {
     else -> "${ms / 1000} 秒"
 }
 
-private fun ReportEvent.creditFebruary(begin: Long, from: Long, until: Long, zone: ZoneId, add: (Int, Long) -> Unit) {
+private fun ReportEvent.creditFebruary(begin: Long, from: Long, until: Long, zone: ZoneId, add: (Int, Int, Long) -> Unit) {
     fun creditSpan(lo: Long, hi: Long, duration: Long) {
         if (duration <= 0 || hi < lo) return
         if (lo == hi && lo in from until until) {
-            add(Instant.ofEpochMilli(lo).atZone(zone).dayOfMonth - 1, duration)
+            val local = Instant.ofEpochMilli(lo).atZone(zone)
+            add(local.dayOfMonth - 1, local.hour, duration)
             return
         }
         var cursor = maxOf(lo, from)
         while (cursor < minOf(hi, until)) {
-            val day = Instant.ofEpochMilli(cursor).atZone(zone).toLocalDate()
-            val end = minOf(hi, until, day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+            val local = Instant.ofEpochMilli(cursor).atZone(zone)
+            val end = minOf(hi, until, local.truncatedTo(java.time.temporal.ChronoUnit.HOURS).plusHours(1).toInstant().toEpochMilli())
             if (end <= cursor) break
             fun projected(t: Long) = (duration * ((t - lo).toDouble() / (hi - lo))).roundToLong()
             val delta = projected(end) - projected(cursor)
-            if (delta > 0) add(day.dayOfMonth - 1, delta)
+            if (delta > 0) add(local.dayOfMonth - 1, local.hour, delta)
             cursor = end
         }
     }

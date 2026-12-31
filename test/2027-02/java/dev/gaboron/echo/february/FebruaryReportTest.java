@@ -31,7 +31,8 @@ public class FebruaryReportTest implements ReportInput {
 
     private void listen(Consumer<ReportEvent> sink, String id, long at, long duration) {
         sink.accept(new ReportEvent(at, 0, "Asia/Shanghai", 28800, id, 1, "track.snapshot", "test",
-            null, id, null, Map.of("title", id), null, null));
+            null, id, null, Map.of("title", id, "performingArtists",
+                id.equals("eve") ? "甲\n乙\n甲" : "甲"), null, null));
         sink.accept(new ReportEvent(at, 0, "Asia/Shanghai", 28800, id, 2, "play.open", "test",
             id, id, null, Map.of(), null, null));
         var interval = new ReportEvent(at + duration, 0, "Asia/Shanghai", 28800, id, 3, "play.interval",
@@ -44,7 +45,7 @@ public class FebruaryReportTest implements ReportInput {
         var report = new FebruaryReport();
         var bytes = report.calculate(this);
         var in = new DataInputStream(new ByteArrayInputStream(bytes));
-        assertEquals(1, in.readInt());
+        assertEquals(2, in.readInt());
         for (int day = 1; day <= 28; day++) {
             long expected = switch (day) {
                 case 5 -> 2000;
@@ -56,10 +57,25 @@ public class FebruaryReportTest implements ReportInput {
         }
         assertTrue(in.readBoolean());
         assertEquals("first", in.readUTF());
-        assertEquals("未知艺人", in.readUTF());
+        assertEquals("甲", in.readUTF());
         assertEquals("2 月 6 日   00:00", in.readUTF());
         assertTrue(in.readBoolean());
         assertEquals("eve", in.readUTF());
-        assertEquals(4, report.pages(bytes).size());
+        assertEquals("甲、乙", in.readUTF());
+        assertEquals("5 秒", in.readUTF());
+        for (int hour = 0; hour < 24; hour++) {
+            assertEquals(hour == 0 ? 6000 : hour == 23 ? 3000 : 0, in.readLong());
+        }
+        assertEquals(3, in.readInt());
+        assertEquals(2, in.readInt());
+        assertEquals("甲", in.readUTF());
+        assertEquals(9000, in.readLong());
+        assertEquals(3, in.readInt());
+        assertEquals("乙", in.readUTF());
+        assertEquals(5000, in.readLong());
+        assertEquals(1, in.readInt());
+        assertEquals(1, in.readInt());
+        assertEquals(2, in.readInt());
+        assertEquals(8, report.pages(bytes).size());
     }
 }
