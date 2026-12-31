@@ -24,6 +24,7 @@ final class WeekStore {
     static final int BATCH_SIZE = 128;
     static final int FORMAT = 1;
     private static final long MAGIC = 0x4543484f7fa01db3L;
+    private static final int HEADER_SIZE = Long.BYTES + 3 * Integer.BYTES;
     private static final int MAX_FRAME = 8 * 1024 * 1024;
     private static final int MAX_INFLATED = 16 * 1024 * 1024;
     private static final int MAX_TEXT = 1024 * 1024;
@@ -173,7 +174,9 @@ final class WeekStore {
         var compressor = new Deflater(Deflater.DEFAULT_COMPRESSION, true);
         compressor.setDictionary(DICTIONARY);
         int inflated;
-        try (var data = new DataOutputStream(new DeflaterOutputStream(bytes, compressor))) {
+        // Batch small field writes before crossing into the native compressor.
+        var deflated = new DeflaterOutputStream(bytes, compressor);
+        try (var data = new DataOutputStream(new BufferedOutputStream(deflated, batch.size() == 1 ? 1024 : 8192))) {
             data.writeInt(batch.size());
             for (var event : batch) {
                 encode(data, event);
@@ -191,7 +194,7 @@ final class WeekStore {
             writeFrame(out, batch.subList(mid, batch.size()));
             return;
         }
-        var header = ByteBuffer.allocate(20)
+        var header = ByteBuffer.allocate(HEADER_SIZE)
                 .putLong(MAGIC).putInt(FORMAT).putInt(compressed.length).putInt(checksum(compressed)).flip();
         writeFully(out, header);
         writeFully(out, ByteBuffer.wrap(compressed));
@@ -221,19 +224,23 @@ final class WeekStore {
             long lengthAtOpen = in.length();
             if (limit != Long.MAX_VALUE && lengthAtOpen < limit) throw new EOFException("Echo history was truncated: " + file);
             long size = Math.min(limit, lengthAtOpen);
+            var header = ByteBuffer.allocate(HEADER_SIZE);
+            var text = new TextReader();
             while (start < size) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Echo history read interrupted");
                 in.seek(start);
-                if (size - start < 20 || in.readLong() != MAGIC) {
+                header.clear();
+                if (size - start >= HEADER_SIZE) in.readFully(header.array());
+                if (size - start < HEADER_SIZE || header.getLong() != MAGIC) {
                     damage.accept(new Damage(file, start, "unrecognized_or_incomplete_header"));
                     start = findFrame(in, start + 1, size);
                     continue;
                 }
-                int version = in.readInt();
+                int version = header.getInt();
                 if (version != FORMAT) throw new IOException("Unsupported Echo format " + version + " in " + file);
-                int length = in.readInt();
-                int crc = in.readInt();
-                if (length <= 0 || length > MAX_FRAME || length > size - in.getFilePointer()) {
+                int length = header.getInt();
+                int crc = header.getInt();
+                if (length <= 0 || length > MAX_FRAME || length > size - start - HEADER_SIZE) {
                     damage.accept(new Damage(file, start, "invalid_or_incomplete_frame_length"));
                     start = findFrame(in, start + 1, size);
                     continue;
@@ -242,8 +249,8 @@ final class WeekStore {
                 in.readFully(compressed);
                 try {
                     if (checksum(compressed) != crc) throw new IOException("checksum_mismatch");
-                    decode(compressed).forEach(events);
-                    start += 20L + length;
+                    decode(compressed, text).forEach(events);
+                    start += HEADER_SIZE + length;
                 } catch (IOException invalid) {
                     damage.accept(new Damage(file, start, invalid.getMessage()));
                     start = findFrame(in, start + 1, size);
@@ -306,32 +313,33 @@ final class WeekStore {
         }
     }
 
-    private static List<EchoEvent> decode(byte[] compressed) throws IOException {
+    private static List<EchoEvent> decode(byte[] compressed, TextReader text) throws IOException {
         var decompressor = new Inflater(true);
         decompressor.setDictionary(DICTIONARY);
         // The JVM raw inflater may read one byte past the end of the DEFLATE stream.
         var input = new SequenceInputStream(new ByteArrayInputStream(compressed), new ByteArrayInputStream(new byte[1]));
-        try (var in = new DataInputStream(new InflatedFrame(
-                new InflaterInputStream(input, decompressor)))) {
+        var bounded = new InflatedFrame(new InflaterInputStream(input, decompressor));
+        try (var in = new DataInputStream(new BufferedInputStream(bounded))) {
             int count = in.readInt();
             if (count < 1 || count > BATCH_SIZE) throw new IOException("invalid_record_count");
             var batch = new ArrayList<EchoEvent>(count);
             for (int i = 0; i < count; i++) {
-                var time = new Moment(in.readLong(), in.readLong(), required(in), in.readInt());
-                String session = required(in);
+                var time = new Moment(in.readLong(), in.readLong(), text.required(in), in.readInt());
+                String session = text.required(in);
                 long seq = in.readLong();
-                String type = required(in);
-                String source = required(in);
-                String play = string(in);
-                String resource = string(in);
-                String related = string(in);
-                String imported = string(in);
+                String type = text.required(in);
+                String source = text.required(in);
+                String play = text.read(in);
+                String resource = text.read(in);
+                String related = text.read(in);
+                String imported = text.read(in);
                 Long from = in.readBoolean() ? in.readLong() : null;
                 int size = in.readInt();
                 if (size < 0 || size > 128) throw new IOException("invalid_record_field_count");
                 var data = new LinkedHashMap<String, String>();
                 for (int j = 0; j < size; j++) {
-                    if (data.put(required(in), required(in)) != null) throw new IOException("duplicate_record_field");
+                    String key = text.required(in);
+                    if (data.put(key, text.required(in)) != null) throw new IOException("duplicate_record_field");
                 }
                 batch.add(new EchoEvent(time, session, seq, type, source, play, resource, related, data, from, imported));
             }
@@ -353,19 +361,24 @@ final class WeekStore {
         out.write(bytes);
     }
 
-    private static String required(DataInputStream in) throws IOException {
-        String value = string(in);
-        if (value == null) throw new IOException("missing_required_record_field");
-        return value;
-    }
+    // Reuse storage for common UTF-8 fields across frames without retaining oversized values.
+    private static final class TextReader {
+        private final byte[] buffer = new byte[1024];
 
-    private static String string(DataInputStream in) throws IOException {
-        int length = in.readInt();
-        if (length == -1) return null;
-        if (length < 0 || length > MAX_TEXT) throw new IOException("invalid_record_field_length");
-        byte[] bytes = in.readNBytes(length);
-        if (bytes.length != length) throw new EOFException("incomplete_record_field");
-        return new String(bytes, StandardCharsets.UTF_8);
+        String required(DataInputStream in) throws IOException {
+            String value = read(in);
+            if (value == null) throw new IOException("missing_required_record_field");
+            return value;
+        }
+
+        String read(DataInputStream in) throws IOException {
+            int length = in.readInt();
+            if (length == -1) return null;
+            if (length < 0 || length > MAX_TEXT) throw new IOException("invalid_record_field_length");
+            byte[] bytes = length <= buffer.length ? buffer : new byte[length];
+            if (in.readNBytes(bytes, 0, length) != length) throw new EOFException("incomplete_record_field");
+            return new String(bytes, 0, length, StandardCharsets.UTF_8);
+        }
     }
 
     private static final class InflatedFrame extends FilterInputStream {

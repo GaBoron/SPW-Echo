@@ -203,6 +203,27 @@ public class EchoBackendTest {
                 .mapToLong(event -> Long.parseLong(event.data().get("elapsedMs"))).sum());
     }
 
+    @Test public void historyPreservesMixedUtf8FieldsAcrossFramesAndSnapshotBoundaries() throws Exception {
+        var store = store();
+        var events = new ArrayList<EchoEvent>();
+        for (int i = 0; i <= WeekStore.BATCH_SIZE; i++) {
+            String title = switch (i % 4) {
+                case 0 -> "歌".repeat(3000);
+                case 1 -> "";
+                case 2 -> "a".repeat(1024);
+                default -> "短曲🎵";
+            };
+            events.add(new EchoEvent(at(i), "test", i, "track", "local", null, "id-" + i,
+                    null, Map.of("title", title), null, null));
+        }
+        store.append(events);
+        var snapshot = store.committedFiles().getFirst();
+        store.append(List.of(event(200, 1000, null)));
+        var actual = new ArrayList<EchoEvent>();
+        WeekStore.read(snapshot, actual::add, damage -> fail(damage.toString()));
+        assertEquals(events, actual);
+    }
+
     @Test public void appendAfterTruncatedBatchRetainsTheEarlierAndLaterRecords() throws Exception {
         var store = store();
         store.append(List.of(event(1, 0, null)));
